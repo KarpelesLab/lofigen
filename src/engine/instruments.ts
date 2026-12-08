@@ -476,7 +476,7 @@ export class Instruments {
         // wordless vocal: glottal source through three formant band-passes,
         // gliding between two vowels ("oo-ah") with a little pitch scoop
         const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.035, peak: v * 1.1, tau: 0.6, sus: 0.8, rel: 0.14 })
+        const stop = this.env(amp.gain, t, d, { a: Math.min(0.035, 0.1 * d + 0.006), peak: v * 1.1, tau: 0.6, sus: 0.8, rel: d < 0.3 ? 0.06 : 0.14 })
         const o = this.osc('glottal', f * 0.95, t, stop)
         o.frequency.setTargetAtTime(f, t, 0.035)
         this.vibrato(o.frequency, t, stop, 5.3, f * (0.006 + 0.006 * T.detune), 0.28)

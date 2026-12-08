@@ -726,8 +726,31 @@ export function compose(plan: SongPlan): Score {
     const re = r.extra
     const opts: LeadInst[] = plan.extras.filter((x) => x !== plan.lead && x !== plan.keys)
     sc.extraInst = opts.length ? re.pick(opts) : plan.extras[0]
-    const kind = re.weighted([['arp', 2], ['sparkle', 2], ['counter', 1]] as const)
+    const kind = sc.extraInst === 'vox' ? 'chops' : re.weighted([['arp', 2], ['sparkle', 2], ['counter', 1]] as const)
+    // vocal chops: one syncopated 2-bar motif per song (16th steps + chord-tone
+    // degrees), replayed like a sampler riff and re-pitched onto each chord
+    const chopSteps = [2, 3, 6, 7, 10, 11, 14, 18, 19, 22, 24, 26, 27, 30, 0, 8, 16]
+    const motif = re
+      .shuffle(chopSteps.slice())
+      .slice(0, re.int(4, 8))
+      .sort((x, y) => x - y)
+      .map((st) => ({ st, deg: re.int(0, 4), len: re.pick([0.5, 0.5, 0.75, 1, 1.5]) }))
     for (const b of bars) {
+      if (kind === 'chops') {
+        const t = b.sec.type
+        const on = t === 'B' || (t === 'break' && b.k % 2 === 0) || (t === 'A' && plan.complexity > 0.6 && b.k >= b.sec.bars / 2)
+        if (!on || b.final) continue
+        const ladder = b.voicing.map((m) => m + 12).sort((x, y) => x - y)
+        while (ladder[0] < 64) ladder.push(ladder.shift()! + 12)
+        const half = b.bi % 2
+        for (const h of motif) {
+          if ((h.st >= 16) !== (half === 1)) continue
+          const p = (h.st % 16) * 0.25
+          const m = ladder[h.deg % ladder.length]
+          sc.extra.push({ t: b.t0 + sw(p), m: m > 81 ? m - 12 : m, d: h.len * 0.25 * beat * 1.6, v: re.range(0.45, 0.6) })
+        }
+        continue
+      }
       const t = b.sec.type
       if (!(t === 'B' || (t === 'break' && kind !== 'arp') || (t === 'bridge' && kind === 'counter'))) continue
       if (b.final) continue
