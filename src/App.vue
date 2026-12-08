@@ -123,7 +123,7 @@ const INST: Record<string, string> = {
   synthkeys: 'Poly synth', flute: 'Flute', bell: 'Bells', softsaw: 'Soft lead', whistle: 'Whistle', round: 'Round bass',
   upright: 'Upright bass', '808': '808', synth: 'Synth bass', distguitar: 'Fuzz guitar', organ: 'Organ', clav: 'Clavinet',
   stab: 'Synth stabs', pluck: 'Pluck synth', chip: 'Square wave', harp: 'Harp', marimba: 'Marimba', distlead: 'Lead guitar',
-  supersaw: 'Supersaw', brass: 'Synth brass', melodica: 'Melodica', chiplead: 'Pulse lead', kalimba: 'Kalimba', sax: 'Sax',
+  supersaw: 'Supersaw', brass: 'Synth brass', melodica: 'Melodica', chiplead: 'Pulse lead', kalimba: 'Kalimba', sax: 'Sax', vox: 'Vocal',
   acid: 'Acid 303', reese: 'Reese bass', pick: 'Picked bass', slap: 'Slap bass', chipbass: 'Triangle bass',
 }
 const instruments = (p: SongPlan) =>

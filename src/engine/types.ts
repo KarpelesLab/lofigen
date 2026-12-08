@@ -5,7 +5,7 @@ export type KeysInst =
   | 'distguitar' | 'organ' | 'clav' | 'stab' | 'pluck' | 'chip' | 'harp' | 'marimba'
 export type LeadInst =
   | 'flute' | 'bell' | 'softsaw' | 'whistle' | 'vibes' | 'musicbox' | 'guitar' | 'none'
-  | 'distlead' | 'supersaw' | 'brass' | 'pluck' | 'melodica' | 'chiplead' | 'marimba' | 'kalimba' | 'sax'
+  | 'distlead' | 'supersaw' | 'brass' | 'pluck' | 'melodica' | 'chiplead' | 'marimba' | 'kalimba' | 'sax' | 'vox'
 export type BassInst = 'round' | 'upright' | '808' | 'synth' | 'acid' | 'reese' | 'pick' | 'slap' | 'chipbass'
 export type PadInst = 'warm' | 'strings' | 'choir' | 'none'
 export type DrumFeel =

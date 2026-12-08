@@ -18,7 +18,18 @@ const HARM: Record<string, number[]> = {
   organ2: [1, 0, 0.8, 0, 0, 0, 0, 0],
   organ3: [1, 0.7, 0, 0.5, 0, 0, 0, 0.6],
   melodica: [1, 0.5, 0.55, 0.3, 0.3, 0.18, 0.15, 0.1, 0.08],
+  // glottal pulse: ~-12 dB/oct source spectrum, rich enough for formants to bite
+  glottal: Array.from({ length: 48 }, (_, i) => 1 / (i + 1) ** 1.25),
 }
+
+// soprano-ish vowel formants [F1, F2, F3] and relative levels
+const VOWELS: { f: [number, number, number]; a: [number, number, number] }[] = [
+  { f: [800, 1150, 2900], a: [1, 0.6, 0.12] }, // a
+  { f: [450, 800, 2830], a: [1, 0.35, 0.1] }, // o
+  { f: [350, 600, 2700], a: [1, 0.15, 0.06] }, // u
+  { f: [400, 1700, 2700], a: [1, 0.3, 0.15] }, // e
+  { f: [600, 1000, 2800], a: [1, 0.5, 0.1] }, // ah/uh
+]
 
 const PULSE: Record<string, number> = { pulse50: 0.5, pulse25: 0.25, pulse12: 0.125 }
 const NEUTRAL: Timbre = { bright: 0.5, decay: 0.5, detune: 0.5, character: 0.5 }
@@ -452,6 +463,43 @@ export class Instruments {
         this.vibrato(o.frequency, t, stop, 4.8, f * (0.002 + 0.004 * T.detune), 0.3)
         const lp = this.filter('lowpass', 2600 * br, 1)
         o.connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'vox': {
+        // wordless vocal: glottal source through three formant band-passes,
+        // gliding between two vowels ("oo-ah") with a little pitch scoop
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.035, peak: v * 1.1, tau: 0.6, sus: 0.8, rel: 0.14 })
+        const o = this.osc('glottal', f * 0.95, t, stop)
+        o.frequency.setTargetAtTime(f, t, 0.035)
+        this.vibrato(o.frequency, t, stop, 5.3, f * (0.006 + 0.006 * T.detune), 0.28)
+        const h = Math.abs(Math.sin(m * 12.9898 + t * 78.233) * 43758.5453) % 1
+        // character picks the "word": low = oo/o (soft), high = ah/eh (open)
+        const pool = T.character < 0.5 ? [2, 1, 4, 1] : [0, 4, 3, 1]
+        const v1 = VOWELS[pool[Math.floor(h * 4)]]
+        const v2 = VOWELS[pool[Math.floor(h * 17) % 4]]
+        const glide = Math.min(d * 0.8, 0.5)
+        const sum = this.gain(1)
+        for (let k = 0; k < 3; k++) {
+          const bp = this.filter('bandpass', v1.f[k], [7, 9, 11][k])
+          bp.frequency.setValueAtTime(v1.f[k], t + 0.03)
+          bp.frequency.linearRampToValueAtTime(v2.f[k], t + 0.03 + glide)
+          const g = this.gain(v1.a[k] * (k === 2 ? br : 1))
+          g.gain.setValueAtTime(v1.a[k] * (k === 2 ? br : 1), t + 0.03)
+          g.gain.linearRampToValueAtTime(v2.a[k] * (k === 2 ? br : 1), t + 0.03 + glide)
+          o.connect(bp).connect(g).connect(sum)
+        }
+        sum.connect(amp).connect(out)
+        // breath
+        const nz = ctx.createBufferSource()
+        nz.buffer = this.noiseBuf
+        nz.loop = true
+        const nb = this.filter('bandpass', 3200, 0.8)
+        const ng = this.gain(0)
+        this.env(ng.gain, t, d, { a: 0.02, peak: v * 0.025, tau: 0.08, sus: 0.2, rel: 0.1 })
+        nz.connect(nb).connect(ng).connect(out)
+        nz.start(t, (m * 0.173) % 1.5)
+        nz.stop(stop)
         break
       }
       case 'chiplead': {
