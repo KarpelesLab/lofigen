@@ -21,6 +21,7 @@ const ui = reactive({
   upNext: null as SongPlan | null,
   seed: player.seed,
   history: [] as SongPlan[],
+  pinned: null as SongPlan | null,
 })
 const np = shallowRef<NowPlaying | null>(null)
 const analyser = shallowRef<AnalyserNode | null>(null)
@@ -33,11 +34,16 @@ function refresh() {
   ui.upNext = player.upNext()
   ui.history = player.history.filter((p) => p !== ui.upNext).reverse()
   analyser.value = player.analyser
+  ui.pinned = player.pinned
 }
 player.onChange = refresh
 let tick = 0
 
 const plan = computed(() => np.value?.plan ?? null)
+function likeThis() {
+  if (ui.pinned) player.pin(null)
+  else if (plan.value) player.pin(plan.value)
+}
 const hue = computed(() => plan.value?.hue ?? 28)
 watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
 
@@ -167,6 +173,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault()
     toggle()
   } else if (e.key === 'n' || e.key === 'ArrowRight') player.skip()
+  else if (e.key === 'l') likeThis()
 }
 
 onMounted(() => {
@@ -211,6 +218,8 @@ onBeforeUnmount(() => {
             <span class="chip">{{ keyLabel(plan) }}</span>
             <span class="chip mono">{{ plan.bpm.toFixed(0) }} bpm</span>
             <span class="chip">{{ instruments(plan) }}</span>
+            <span v-if="plan.mixIn" class="chip" title="Beat-matched mix from the previous song">⇄ mixed</span>
+            <span v-if="plan.likeOf" class="chip accent" title="Variation of a song you liked">♥ like {{ plan.likeOf }}</span>
           </div>
           <Timeline :plan="plan" :elapsed="np.elapsed" />
           <div class="times mono">
@@ -232,9 +241,17 @@ onBeforeUnmount(() => {
             <svg v-else viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
           </button>
           <button class="btn" :disabled="ui.state === 'stopped'" title="Next song (N)" @click="player.skip()">next ⏭</button>
+          <button
+            class="btn"
+            :class="{ on: ui.pinned }"
+            :disabled="!plan && !ui.pinned"
+            :title="ui.pinned ? 'Stop making variations (L)' : 'Keep the instruments and groove of this song, write new music with them (L)'"
+            @click="likeThis"
+          >{{ ui.pinned ? '♥ unpin' : '♡ more like this' }}</button>
           <button class="btn ghost" title="Restart the radio with a new seed" @click="newSeed">new seed</button>
           <span class="seedlbl mono" title="Seed: share it to get the same songs">#{{ player.seed }}</span>
         </div>
+        <p v-if="ui.pinned" class="next pinned">♥ playing variations of <em>{{ ui.pinned.title }}</em> · <a href="#" @click.prevent="player.pin(null)">back to the playlist</a></p>
         <p v-if="ui.upNext" class="next">up next · <em>{{ ui.upNext.title }}</em> <span>({{ ui.upNext.styleName }})</span></p>
         <p v-else-if="ui.state === 'playing'" class="next">composing the next song…</p>
         <p v-if="pendingGen" class="next">applying your changes to the next song…</p>
@@ -431,6 +448,16 @@ main {
 .chip.accent {
   border-color: var(--accent);
   color: var(--accent);
+}
+.btn.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.next.pinned {
+  color: var(--accent);
+}
+.next.pinned a {
+  color: inherit;
 }
 .times {
   display: flex;
