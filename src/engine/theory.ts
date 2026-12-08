@@ -1,0 +1,161 @@
+// Harmony: chord qualities, progression banks and voice-leading.
+import type { Rng } from './rng'
+
+export const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12)
+
+export const QUALITIES: Record<string, number[]> = {
+  maj7: [0, 4, 7, 11],
+  maj9: [0, 4, 7, 11, 14],
+  'maj7#11': [0, 4, 11, 14, 18],
+  '6/9': [0, 4, 7, 9, 14],
+  m7: [0, 3, 7, 10],
+  m9: [0, 3, 7, 10, 14],
+  m11: [0, 3, 7, 10, 17],
+  m6: [0, 3, 7, 9, 14],
+  mMaj7: [0, 3, 7, 11, 14],
+  '7': [0, 4, 7, 10],
+  '9': [0, 4, 7, 10, 14],
+  '13': [0, 4, 10, 14, 21],
+  '7b9': [0, 4, 7, 10, 13],
+  '7#9': [0, 4, 10, 15],
+  '7sus': [0, 5, 7, 10, 14],
+  m7b5: [0, 3, 6, 10],
+  add9: [0, 4, 7, 14],
+  madd9: [0, 3, 7, 14],
+}
+
+/** "simple" fallbacks used when complexity is low */
+const SIMPLIFY: Record<string, string> = {
+  maj9: 'maj7', 'maj7#11': 'maj7', '6/9': 'maj7', m9: 'm7', m11: 'm7', m6: 'm7', mMaj7: 'm7',
+  '9': '7', '13': '7', '7b9': '7', '7#9': '7', '7sus': '7', add9: 'maj7', madd9: 'm7',
+}
+
+export type Chord = [degree: number, quality: string]
+export type ModeId = 'major' | 'minor' | 'dorian' | 'mixolydian' | 'lydian'
+
+export const MODE_SCALES: Record<ModeId, number[]> = {
+  major: [0, 2, 4, 5, 7, 9, 11],
+  minor: [0, 2, 3, 5, 7, 8, 10],
+  dorian: [0, 2, 3, 5, 7, 9, 10],
+  mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  lydian: [0, 2, 4, 6, 7, 9, 11],
+}
+export const PENTATONIC: Record<ModeId, number[]> = {
+  major: [0, 2, 4, 7, 9],
+  minor: [0, 3, 5, 7, 10],
+  dorian: [0, 3, 5, 7, 10],
+  mixolydian: [0, 2, 4, 7, 9],
+  lydian: [0, 2, 4, 7, 9],
+}
+
+export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa'
+
+interface ProgEntry {
+  mode: ModeId
+  flavors: ProgFlavor[]
+  chords: Chord[]
+}
+
+// Degrees are semitones above the tonic.
+const PROGS: ProgEntry[] = [
+  // ---- major
+  { mode: 'major', flavors: ['chill', 'jazz'], chords: [[2, 'm9'], [7, '13'], [0, 'maj9'], [9, 'm9']] },
+  { mode: 'major', flavors: ['chill', 'simple'], chords: [[0, 'maj7'], [4, 'm7'], [9, 'm9'], [5, 'maj9']] },
+  { mode: 'major', flavors: ['chill', 'neosoul'], chords: [[5, 'maj9'], [4, 'm7'], [2, 'm9'], [0, 'maj9']] },
+  { mode: 'major', flavors: ['chill', 'dreamy'], chords: [[9, 'm9'], [5, 'maj7'], [0, '6/9'], [7, '7sus']] },
+  { mode: 'major', flavors: ['chill', 'jazz'], chords: [[0, 'maj9'], [5, 'maj9'], [2, 'm11'], [7, '13']] },
+  { mode: 'major', flavors: ['neosoul'], chords: [[5, 'maj7'], [7, '9'], [4, 'm7'], [9, 'm9']] },
+  { mode: 'major', flavors: ['neosoul', 'chill'], chords: [[5, 'maj9'], [4, '7#9'], [9, 'm9'], [0, 'maj9']] },
+  { mode: 'major', flavors: ['jazz'], chords: [[2, 'm9'], [7, '7b9'], [0, 'maj9'], [0, '6/9']] },
+  { mode: 'major', flavors: ['jazz'], chords: [[0, 'maj9'], [9, '7b9'], [2, 'm9'], [7, '13']] },
+  { mode: 'major', flavors: ['jazz', 'bossa'], chords: [[4, 'm7b5'], [9, '7b9'], [2, 'm9'], [7, '13']] },
+  { mode: 'major', flavors: ['simple', 'dreamy'], chords: [[0, 'add9'], [7, 'add9'], [9, 'madd9'], [5, 'maj7']] },
+  { mode: 'major', flavors: ['simple'], chords: [[5, 'maj7'], [0, 'maj7'], [5, 'maj7'], [7, '7sus']] },
+  { mode: 'major', flavors: ['dreamy'], chords: [[0, 'maj9'], [4, 'm7'], [5, 'maj7#11'], [5, 'maj9']] },
+  { mode: 'major', flavors: ['bossa'], chords: [[0, 'maj9'], [2, '9'], [2, 'm9'], [7, '7b9']] },
+  { mode: 'major', flavors: ['bossa', 'jazz'], chords: [[0, '6/9'], [3, '7'], [2, 'm9'], [7, '13']] },
+  // ---- minor
+  { mode: 'minor', flavors: ['chill'], chords: [[0, 'm9'], [5, 'm9'], [10, '9'], [3, 'maj7']] },
+  { mode: 'minor', flavors: ['chill', 'neosoul'], chords: [[0, 'm11'], [8, 'maj7'], [3, 'maj9'], [10, '13']] },
+  { mode: 'minor', flavors: ['simple', 'chill'], chords: [[0, 'm9'], [3, 'maj7'], [5, 'm7'], [7, 'm7']] },
+  { mode: 'minor', flavors: ['chill', 'dreamy'], chords: [[8, 'maj9'], [7, 'm7'], [5, 'm9'], [0, 'm9']] },
+  { mode: 'minor', flavors: ['simple'], chords: [[0, 'm7'], [8, 'maj7'], [5, 'm7'], [7, 'm7']] },
+  { mode: 'minor', flavors: ['jazz'], chords: [[2, 'm7b5'], [7, '7b9'], [0, 'm9'], [0, 'm6']] },
+  { mode: 'minor', flavors: ['jazz', 'bossa'], chords: [[0, 'mMaj7'], [0, 'm7'], [5, '9'], [7, '7b9']] },
+  { mode: 'minor', flavors: ['neosoul'], chords: [[8, 'maj7'], [10, '13'], [7, 'm7'], [0, 'm9']] },
+  { mode: 'minor', flavors: ['dreamy'], chords: [[0, 'madd9'], [8, 'maj7#11'], [3, 'maj9'], [10, '7sus']] },
+  // ---- dorian
+  { mode: 'dorian', flavors: ['chill', 'neosoul'], chords: [[0, 'm9'], [5, '13'], [0, 'm9'], [5, '13']] },
+  { mode: 'dorian', flavors: ['chill'], chords: [[0, 'm9'], [2, 'm7'], [3, 'maj9'], [5, '9']] },
+  { mode: 'dorian', flavors: ['neosoul', 'jazz'], chords: [[0, 'm11'], [5, '9'], [10, 'maj9'], [3, 'maj7']] },
+  { mode: 'dorian', flavors: ['dreamy', 'simple'], chords: [[0, 'm9'], [10, 'add9'], [5, 'add9'], [0, 'm9']] },
+  // ---- mixolydian
+  { mode: 'mixolydian', flavors: ['chill', 'neosoul'], chords: [[0, '9'], [10, 'maj7'], [5, 'maj9'], [0, '9']] },
+  { mode: 'mixolydian', flavors: ['simple', 'dreamy'], chords: [[0, 'add9'], [10, 'add9'], [5, 'maj7'], [7, 'm7']] },
+  // ---- lydian
+  { mode: 'lydian', flavors: ['dreamy'], chords: [[0, 'maj7#11'], [2, '9'], [0, 'maj9'], [2, '9']] },
+  { mode: 'lydian', flavors: ['dreamy', 'chill'], chords: [[0, 'maj9'], [2, 'add9'], [11, 'm7'], [9, 'm9']] },
+]
+
+export function pickProgression(rng: Rng, flavors: ProgFlavor[], mode: ModeId | null, complexity: number): { mode: ModeId; chords: Chord[] } {
+  let pool = PROGS.filter((p) => p.flavors.some((f) => flavors.includes(f)) && (!mode || p.mode === mode))
+  if (!pool.length) pool = PROGS.filter((p) => !mode || p.mode === mode)
+  if (!pool.length) pool = PROGS
+  const e = rng.pick(pool)
+  const chords = e.chords.map(([d, q]): Chord => {
+    // lower complexity -> strip extensions sometimes
+    if (SIMPLIFY[q] && rng.chance(Math.max(0, 0.55 - complexity) * 1.6)) return [d, SIMPLIFY[q]]
+    return [d, q]
+  })
+  return { mode: e.mode, chords }
+}
+
+/** Related progression in the same mode for B/bridge sections. */
+export function pickRelatedProgression(rng: Rng, mode: ModeId, flavors: ProgFlavor[], complexity: number, avoid: Chord[]): Chord[] {
+  for (let i = 0; i < 6; i++) {
+    const p = pickProgression(rng, flavors, mode, complexity)
+    if (p.chords.map(String).join() !== avoid.map(String).join()) return p.chords
+  }
+  // rotate the existing one as a fallback (starts on a different chord)
+  const k = 1 + rng.int(0, avoid.length - 1)
+  return [...avoid.slice(k), ...avoid.slice(0, k)]
+}
+
+export function chordPcs(root: number, quality: string): number[] {
+  return (QUALITIES[quality] ?? QUALITIES.maj7).map((i) => (root + i) % 12)
+}
+
+/**
+ * Pick chord tones (dropping the root on 5-note chords, the bass covers it)
+ * placed near the previous voicing for smooth voice-leading.
+ */
+export function voiceChord(root: number, quality: string, prev: number[] | null, center = 64, lo = 55, hi = 77): number[] {
+  const ivs = QUALITIES[quality] ?? QUALITIES.maj7
+  const use = ivs.length >= 5 ? ivs.slice(1) : ivs
+  const c = prev && prev.length ? prev.reduce((a, b) => a + b, 0) / prev.length : center
+  const pull = (c * 2 + center) / 3
+  const notes = new Set<number>()
+  for (const iv of use) {
+    const pc = (root + iv) % 12
+    let best = 0
+    let bestCost = Infinity
+    for (let o = 3; o <= 7; o++) {
+      const cand = pc + 12 * o
+      const cost = Math.abs(cand - pull) + (cand < lo ? 8 + (lo - cand) : 0) + (cand > hi ? 8 + (cand - hi) : 0)
+      if (cost < bestCost) {
+        bestCost = cost
+        best = cand
+      }
+    }
+    notes.add(best)
+  }
+  const out = [...notes].sort((a, b) => a - b)
+  // avoid minor-second clusters at the bottom (muddy) by lifting the lowest note
+  if (out.length > 2 && out[1] - out[0] === 1 && out[0] < 60) {
+    out[0] += 12
+    out.sort((a, b) => a - b)
+  }
+  return out
+}
+
+export const NOTE_NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B']
