@@ -33,6 +33,8 @@ export interface Timbre {
   decay: number
   detune: number
   character: number
+  /** 0..1: which flavor of each instrument this song uses */
+  variant?: number
 }
 
 export interface StyleDef {
