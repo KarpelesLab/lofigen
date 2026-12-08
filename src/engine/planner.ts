@@ -253,7 +253,8 @@ function feel(gen: GenSettings): { energy: number; tempo: number } {
   return { energy, tempo }
 }
 
-const tone = (rng: Rng): Timbre => ({ bright: rng.next(), decay: rng.next(), detune: rng.next(), character: rng.next() })
+// variant comes from its own stream so adding it shifted none of the other draws
+const tone = (rng: Rng, vr: Rng): Timbre => ({ bright: rng.next(), decay: rng.next(), detune: rng.next(), character: rng.next(), variant: vr.next() })
 
 export interface PlanContext {
   prev?: SongPlan
@@ -355,6 +356,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   const dbl = st.doubles?.filter(([k]) => k !== keys) ?? []
   const keys2 = dbl.length && rng.chance(st.doubleChance ?? 0.35) ? rng.weighted(tasteInst(dbl, gen)) : null
   const tr = rng.fork('tone')
+  const vr = rng.fork('variant')
 
   const crush = rng.chance(st.crushChance) ? rng.range(0.25, 0.75) : 0
   let lead = rng.weighted(tasteInst(st.leads, gen))
@@ -416,7 +418,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     keys2,
     extras: st.extras ?? ['bell', 'musicbox', 'vibes', 'guitar', 'kalimba', 'marimba'],
     theme,
-    tone: { keys: tone(tr), lead: tone(tr), bass: tone(tr), pad: tone(tr), drums: tone(tr) },
+    tone: { keys: tone(tr, vr), lead: tone(tr, vr), bass: tone(tr, vr), pad: tone(tr, vr), drums: tone(tr, vr) },
     mixIn,
     mixOut,
     playlistSeed: seed,

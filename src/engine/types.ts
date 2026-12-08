@@ -33,7 +33,7 @@ export interface Timbre {
   decay: number
   detune: number
   character: number
-  /** 0..1: which flavor of each instrument this song uses */
+  /** picks a model/recipe of the instrument (e.g. grand / upright / felt piano); absent in old plans */
   variant?: number
 }
 
