@@ -89,7 +89,8 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 - `src/engine/composer.ts`: turns a plan into chords and comping, bass lines (walking, acid, funk, dub…), drum patterns, motif-based melodies, builds and automation.
 - `src/engine/grooves.ts`: comp, bass line and drum patterns for the City Pop, Koto, Amapiano and Afrobeat styles.
 - `src/engine/instruments.ts`: synth voices.
-- `src/engine/samples.ts`: generated drum kits, plucks, ambience loops and IRs.
+- `src/engine/samples.ts`: generated drum kits, plucks and IRs.
+- `src/engine/ambience.ts`: generated ambience beds (vinyl, rain, fireplace, ocean).
 - `src/engine/render.ts`: renders one song with an OfflineAudioContext.
 - `src/engine/fx.ts`: master chain, shared by live playback and export.
 - `src/engine/player.ts`: endless live player.

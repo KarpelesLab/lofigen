@@ -2,7 +2,8 @@
 // AudioContext, tweakable while playing) and the WAV exporter (rendered offline
 // in chunks). All modulation sources are phase-addressable buffers so chunked
 // offline renders line up seamlessly.
-import { AMB_LEN, crushCurve, getAmbience, getIR, tanhCurve, type AmbienceId } from './samples'
+import { crushCurve, getIR, tanhCurve } from './samples'
+import { AMB_LEN, getAmbience, type AmbienceId } from './ambience'
 import type { FxSettings } from './types'
 
 const AMBIENCES: AmbienceId[] = ['vinyl', 'rain', 'fire', 'waves']
