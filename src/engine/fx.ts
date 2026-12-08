@@ -60,7 +60,10 @@ export class Master {
 
   private realtime: boolean
 
-  constructor(ctx: BaseAudioContext, fx: FxSettings, offset = 0) {
+  /** live jam effects (realtime contexts only unless forced; null in offline exports) */
+  readonly jam: Jam | null = null
+
+  constructor(ctx: BaseAudioContext, fx: FxSettings, offset = 0, opts: { jam?: boolean } = {}) {
     this.ctx = ctx
     this.realtime = typeof AudioContext !== 'undefined' && ctx instanceof AudioContext
     this.fx = { ...fx }
@@ -111,7 +114,7 @@ export class Master {
     this.autoDepth = g(0)
     lfo(ctx, 1 / 16, offset).connect(this.autoDepth).connect(this.auto.frequency)
     const pre = g()
-    this.lp.connect(this.auto).connect(pre)
+    this.lp.connect(this.auto)
     const wIn = g()
     pre.connect(wIn)
 
@@ -154,6 +157,12 @@ export class Master {
       pre.connect(d).connect(p).connect(this.chorusG)
     }
     this.chorusG.connect(wIn)
+
+    // jam inserts sit between the tone filters and the reverb / echo / chorus
+    // sends, so tails keep ringing through kills and tape stops. Offline
+    // exports skip them entirely: the graph is exactly the plain chain.
+    if (opts.jam ?? this.realtime) this.jam = new Jam(ctx, this.auto, pre, conv, wIn)
+    else this.auto.connect(pre)
 
     // stereo width (M/S via L/R matrix)
     const split = ctx.createChannelSplitter(2)
@@ -261,5 +270,267 @@ export class Master {
 
     for (const id of AMBIENCES) this.param(this.amb[id].gain, id === 'vinyl' ? 1.6 * f.vinyl : 1.4 * f[id] * f[id], now, 0.2)
     this.param(this.vol.gain, 1.15 * f.volume, now)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Live jam effects. Three insert stages in series (filter, beat repeat, tape
+// stop), each a dry/wet pair. Idle means dry = 1, wet = 0 and the wet branch's
+// input disconnected, so only a few unity gains run until a pad is hit.
+// Times are absolute context times; the player does the musical quantizing.
+
+/** crossfade for engaging / releasing a stage: click-free but still a slam */
+const XF = 0.006
+
+export type JamFilter = 'kill' | 'riser' | 'fall' | 'breakdown'
+export type JamStage = 'filter' | 'repeat' | 'tape'
+
+/** keep the value the param has at t, drop everything scheduled after it */
+function hold(p: AudioParam, t: number) {
+  if (typeof p.cancelAndHoldAtTime === 'function') p.cancelAndHoldAtTime(t)
+  else p.cancelScheduledValues(t)
+}
+
+class Stage {
+  readonly input: GainNode
+  readonly output: GainNode
+  readonly dry: GainNode
+  readonly wet: GainNode
+  private attached = false
+  private idleAt = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private ctx: BaseAudioContext
+  private head: AudioNode
+
+  constructor(ctx: BaseAudioContext, head: AudioNode, tail: AudioNode) {
+    this.ctx = ctx
+    this.head = head
+    this.input = ctx.createGain()
+    this.output = ctx.createGain()
+    this.dry = ctx.createGain()
+    this.wet = ctx.createGain()
+    this.wet.gain.value = 0
+    this.input.connect(this.dry).connect(this.output)
+    tail.connect(this.wet).connect(this.output)
+  }
+
+  /** feed the wet branch (before scheduling: a beat repeat needs some history) */
+  attach() {
+    clearTimeout(this.timer)
+    this.idleAt = Infinity
+    if (!this.attached) this.input.connect(this.head)
+    this.attached = true
+  }
+
+  /** switch to the wet branch at t, dropping anything scheduled from t on */
+  engage(t: number, extra: AudioParam[] = []) {
+    this.attach()
+    for (const p of [this.dry.gain, this.wet.gain, ...extra]) hold(p, t)
+    this.dry.gain.setValueAtTime(this.dry.gain.value > 0.5 ? 1 : 0, t)
+    this.dry.gain.linearRampToValueAtTime(0, t + XF)
+    this.wet.gain.setValueAtTime(this.wet.gain.value, t)
+    this.wet.gain.linearRampToValueAtTime(1, t + XF)
+  }
+
+  /** back to dry, landing exactly on t (wet is `wetFrom` just before), then detach */
+  release(t: number, extra: AudioParam[] = [], wetFrom = 1) {
+    for (const p of [this.dry.gain, this.wet.gain, ...extra]) hold(p, t - XF)
+    this.dry.gain.setValueAtTime(0, t - XF)
+    this.dry.gain.linearRampToValueAtTime(1, t)
+    this.wet.gain.setValueAtTime(wetFrom, t - XF)
+    this.wet.gain.linearRampToValueAtTime(0, t)
+    this.idleAt = t
+    this.detachLater()
+  }
+
+  /** immediately dry (stop / reseed) */
+  reset() {
+    const now = this.ctx.currentTime
+    for (const p of [this.dry.gain, this.wet.gain]) p.cancelScheduledValues(0)
+    this.dry.gain.setValueAtTime(1, now)
+    this.wet.gain.setValueAtTime(0, now)
+    this.idleAt = now
+    this.detachLater()
+  }
+
+  private detachLater() {
+    clearTimeout(this.timer)
+    if (!this.attached || this.idleAt === Infinity) return
+    const ms = (this.idleAt - this.ctx.currentTime + 1) * 1000
+    this.timer = setTimeout(() => {
+      if (this.ctx.currentTime < this.idleAt + 0.5) return this.detachLater()
+      this.input.disconnect(this.head)
+      this.attached = false
+    }, Math.max(100, ms))
+  }
+}
+
+export class Jam {
+  private ctx: BaseAudioContext
+  private filt: Stage
+  private lp: BiquadFilterNode[]
+  private hp: BiquadFilterNode[]
+  private rev: GainNode
+  /** when the running filter move lets go (Infinity while held) */
+  private filtUntil = 0
+  private rep: Stage
+  private repIn: GainNode
+  private repFb: GainNode
+  private repDelay: DelayNode
+  private tape: Stage
+  private tapeDelay: DelayNode
+
+  constructor(ctx: BaseAudioContext, src: AudioNode, dst: AudioNode, conv: AudioNode, wIn: AudioNode) {
+    this.ctx = ctx
+    // filter: 24 dB/oct low-pass pair into a high-pass pair, both parked wide open
+    const bq = (type: BiquadFilterType, f: number) => {
+      const b = ctx.createBiquadFilter()
+      b.type = type
+      b.frequency.value = f
+      b.Q.value = 0.5
+      return b
+    }
+    this.lp = [bq('lowpass', 20000), bq('lowpass', 20000)]
+    this.hp = [bq('highpass', 10), bq('highpass', 10)]
+    this.lp[0].connect(this.lp[1]).connect(this.hp[0]).connect(this.hp[1])
+    this.filt = new Stage(ctx, this.lp[0], this.hp[1])
+    // extra reverb return for breakdowns (the hall convolver runs anyway)
+    this.rev = ctx.createGain()
+    this.rev.gain.value = 0
+    conv.connect(this.rev).connect(wIn)
+
+    // beat repeat: a delay line that, once its input is gated off and its
+    // feedback set to 1, loops the last `slice` seconds
+    this.repIn = ctx.createGain()
+    this.repDelay = ctx.createDelay(2)
+    this.repDelay.delayTime.value = 0.25
+    this.repFb = ctx.createGain()
+    this.repFb.gain.value = 0
+    this.repIn.connect(this.repDelay).connect(this.repFb).connect(this.repDelay)
+    this.rep = new Stage(ctx, this.repIn, this.repDelay)
+
+    // tape stop: a delay whose time grows at a rate approaching 1, so the
+    // playback speed (1 - d') falls linearly to zero
+    this.tapeDelay = ctx.createDelay(5)
+    this.tapeDelay.delayTime.value = 0
+    this.tape = new Stage(ctx, this.tapeDelay, this.tapeDelay)
+
+    src.connect(this.filt.input)
+    this.filt.output.connect(this.rep.input)
+    this.rep.output.connect(this.tape.input)
+    this.tape.output.connect(dst)
+  }
+
+  /** start feeding a stage now (call ahead of time for a beat repeat) */
+  prepare(stage: JamStage) {
+    ;({ filter: this.filt, repeat: this.rep, tape: this.tape })[stage].attach()
+  }
+
+  private get filtParams() {
+    return [...this.lp, ...this.hp].flatMap((b) => [b.frequency, b.Q]).concat(this.rev.gain)
+  }
+
+  /**
+   * a filter move from t0: sweeps glide until `until` and then sit at the
+   * extreme, kill cuts to the lows at once, breakdown closes the low-pass and
+   * opens extra reverb over `until`
+   */
+  filter(kind: JamFilter, t0: number, until: number) {
+    // Jumping biquad coefficients while the filter holds signal thumps. From
+    // idle, preset the filters while the wet branch is still silent; when
+    // replacing a running move, glide to the new start over a few ms.
+    const idle = t0 >= this.filtUntil
+    const ps = Math.max(this.ctx.currentTime, t0 - 0.06)
+    this.filtUntil = Infinity
+    this.filt.engage(t0, this.filtParams)
+    if (idle) for (const p of this.filtParams) hold(p, ps)
+    const at = (p: AudioParam, v: number) => {
+      if (idle) p.setValueAtTime(v, ps)
+      else p.setTargetAtTime(v, t0, 0.008)
+      p.setValueAtTime(v, t0 + (idle ? 0 : 0.04))
+    }
+    const pair = (bs: BiquadFilterNode[], from: number, to: number, q: number) => {
+      for (const b of bs) {
+        at(b.frequency, from)
+        if (to !== from) b.frequency.exponentialRampToValueAtTime(to, Math.max(t0 + 0.06, until))
+      }
+      at(bs[0].Q, q)
+      at(bs[1].Q, 0.6)
+    }
+    const end = Math.max(t0 + 0.05, until)
+    if (kind === 'riser') pair(this.hp, 30, 3200, 6)
+    else pair(this.hp, 10, 10, 0.5)
+    if (kind === 'kill') pair(this.lp, 190, 190, 0.6)
+    else if (kind === 'fall') pair(this.lp, 18000, 260, 5)
+    else if (kind === 'breakdown') pair(this.lp, 16000, 750, 1.6)
+    else pair(this.lp, 20000, 20000, 0.5)
+    at(this.rev.gain, this.rev.gain.value)
+    this.rev.gain.linearRampToValueAtTime(kind === 'breakdown' ? 1.1 : 0, kind === 'breakdown' ? end : t0 + 0.05)
+  }
+
+  /** slam back to the dry mix at t; the extra reverb rings out */
+  filterEnd(t: number) {
+    this.filt.release(t, this.filtParams)
+    this.filtUntil = t
+    this.rev.gain.setTargetAtTime(0, t, 0.35)
+    // park wide open while the wet branch is silent
+    const park = t + 0.03
+    for (const b of this.lp) b.frequency.setValueAtTime(20000, park)
+    for (const b of this.hp) b.frequency.setValueAtTime(10, park)
+    for (const b of [...this.lp, ...this.hp]) b.Q.setValueAtTime(0.5, park)
+  }
+
+  /** loop the `slice` seconds before t0 from t0 on (prepare('repeat') at least `slice` earlier) */
+  repeat(t0: number, slice: number) {
+    const ps = [this.repIn.gain, this.repFb.gain, this.repDelay.delayTime]
+    this.rep.engage(t0, ps)
+    this.repDelay.delayTime.setValueAtTime(slice, Math.max(this.ctx.currentTime, t0 - slice - 0.02))
+    // swap recording for looping with a tiny crossfade at the seam
+    this.repIn.gain.setValueAtTime(1, t0 - 0.002)
+    this.repIn.gain.linearRampToValueAtTime(0, t0)
+    this.repFb.gain.setValueAtTime(0, t0 - 0.002)
+    this.repFb.gain.linearRampToValueAtTime(1, t0)
+  }
+
+  repeatEnd(t: number) {
+    this.rep.release(t, [this.repIn.gain, this.repFb.gain])
+    this.repIn.gain.setValueAtTime(1, t + 0.01)
+    this.repFb.gain.setValueAtTime(0, t + 0.01)
+  }
+
+  /** spin down over `spin` seconds from t0, then silence until tapeEnd */
+  tapeStop(t0: number, spin: number) {
+    const d = this.tapeDelay.delayTime
+    this.tape.engage(t0, [d])
+    const n = 64
+    const curve = Float32Array.from({ length: n }, (_, i) => ((i / (n - 1)) * spin) ** 2 / (2 * spin))
+    d.setValueAtTime(0, t0)
+    d.setValueCurveAtTime(curve, t0 + 0.001, spin)
+    // a slowing tape loses level too; silent once it has stopped
+    const w = this.tape.wet.gain
+    w.setValueAtTime(1, t0 + 0.45 * spin)
+    w.linearRampToValueAtTime(0, t0 + spin)
+  }
+
+  /** the music (which kept running underneath) drops straight back in at t */
+  tapeEnd(t: number) {
+    const d = this.tapeDelay.delayTime
+    this.tape.release(t, [d], 0)
+    d.setValueAtTime(0, t + 0.01)
+  }
+
+  /** everything back to dry right now */
+  reset() {
+    for (const s of [this.filt, this.rep, this.tape]) s.reset()
+    const now = this.ctx.currentTime
+    this.filtUntil = now
+    const ps = [...this.filtParams, this.repIn.gain, this.repFb.gain, this.tapeDelay.delayTime]
+    for (const p of ps) p.cancelScheduledValues(0)
+    for (const b of this.lp) b.frequency.setValueAtTime(20000, now)
+    for (const b of this.hp) b.frequency.setValueAtTime(10, now)
+    this.rev.gain.setValueAtTime(0, now)
+    this.repIn.gain.setValueAtTime(1, now)
+    this.repFb.gain.setValueAtTime(0, now)
+    this.tapeDelay.delayTime.setValueAtTime(0, now)
   }
 }
