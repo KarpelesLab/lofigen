@@ -4,6 +4,7 @@ import ExportPanel from './components/ExportPanel.vue'
 import ScenePanel from './components/ScenePanel.vue'
 import Thumbs from './components/Thumbs.vue'
 import Slider from './components/Slider.vue'
+import ShareCard from './components/ShareCard.vue'
 import Timeline from './components/Timeline.vue'
 import Visualizer from './components/Visualizer.vue'
 import { exportPlanned, fmt } from './engine/exporter'
@@ -244,6 +245,7 @@ onBeforeUnmount(() => {
       <span class="tag">beats to study, sleep &amp; solder to. Generated in your browser, never the same twice.</span>
     </div>
     <nav>
+      <ShareCard :plan="plan" :seed="ui.seed" />
       <button class="btn small ghost" @click="share">{{ shared ? 'link copied ✓' : 'share this vibe' }}</button>
       <a class="btn small ghost" href="https://github.com/KarpelesLab/lofigen" target="_blank" rel="noopener">source</a>
     </nav>
@@ -252,7 +254,7 @@ onBeforeUnmount(() => {
   <main>
     <section class="deck panel">
       <div class="viz-wrap" @click="toggle">
-        <Visualizer :analyser="analyser" :hue="hue" :playing="ui.state === 'playing'" />
+        <Visualizer :analyser="analyser" :hue="hue" :plan="plan" :playing="ui.state === 'playing'" />
       </div>
       <div class="info">
         <template v-if="plan && np">

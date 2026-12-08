@@ -1,13 +1,33 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import type { SongPlan } from '../engine/types'
+import { renderLabel } from './labelArt'
 
-const props = defineProps<{ analyser: AnalyserNode | null; hue: number; playing: boolean }>()
+const props = defineProps<{ analyser: AnalyserNode | null; hue: number; playing: boolean; plan?: SongPlan | null }>()
 const canvas = ref<HTMLCanvasElement | null>(null)
 let raf = 0
 let angle = 0
 let speed = 0
 let last = performance.now()
 const smooth = new Float32Array(96)
+
+// label art: pre-rendered once per song (and on big resizes), cross-faded on song change
+interface Label { key: string; plan: SongPlan | null; img: HTMLCanvasElement }
+let label: Label | null = null
+let prevLabel: Label | null = null
+let fadeStart = 0
+const FADE_MS = 700
+function labelFor(px: number, now: number): void {
+  const plan = props.plan ?? null
+  const key = plan ? `s${plan.seed}:${plan.title}` : `h${Math.round(props.hue)}`
+  if (!label || label.key !== key) {
+    prevLabel = label
+    fadeStart = now
+    label = { key, plan, img: renderLabel(plan, px, props.hue) }
+  } else if (Math.abs(label.img.width - px) > px * 0.15) {
+    label.img = renderLabel(plan, px, props.hue)
+  }
+}
 
 function draw(now: number) {
   raf = requestAnimationFrame(draw)
@@ -99,24 +119,19 @@ function draw(now: number) {
   g.moveTo(0, 0)
   g.arc(0, 0, R * 0.97, Math.PI - 0.35, Math.PI + 0.35)
   g.fill()
-  // label
-  const lab = g.createRadialGradient(-R * 0.1, -R * 0.1, 0, 0, 0, R * 0.36)
-  lab.addColorStop(0, `hsl(${hue}, 80%, 72%)`)
-  lab.addColorStop(1, `hsl(${hue + 20}, 65%, 48%)`)
-  g.fillStyle = lab
-  g.beginPath()
-  g.arc(0, 0, R * 0.34, 0, Math.PI * 2)
-  g.fill()
-  g.fillStyle = 'rgba(18,16,26,0.75)'
-  g.font = `italic ${Math.round(R * 0.11)}px 'Iowan Old Style', Palatino, Georgia, serif`
-  g.textAlign = 'center'
-  g.fillText('lofigen', 0, -R * 0.12)
-  g.font = `${Math.round(R * 0.05)}px ui-monospace, monospace`
-  g.fillText('33⅓ RPM · SIDE ∞', 0, R * 0.2)
-  g.fillStyle = '#0b0a0f'
-  g.beginPath()
-  g.arc(0, 0, R * 0.025, 0, Math.PI * 2)
-  g.fill()
+  // label (pre-rendered; cross-fades and grows in on song change)
+  const lr = R * 0.37
+  labelFor(lr * 2 * dpr, now)
+  const t = prevLabel ? Math.min(1, (now - fadeStart) / FADE_MS) : 1
+  if (t >= 1) prevLabel = null
+  const e = t * t * (3 - 2 * t)
+  if (prevLabel) {
+    g.drawImage(prevLabel.img, -lr, -lr, lr * 2, lr * 2)
+  }
+  const s = prevLabel ? 0.9 + 0.1 * e : 1
+  g.globalAlpha = e
+  g.drawImage(label!.img, -lr * s, -lr * s, lr * 2 * s, lr * 2 * s)
+  g.globalAlpha = 1
   g.restore()
 }
 
