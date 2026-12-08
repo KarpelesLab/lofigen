@@ -26,6 +26,12 @@ export const QUALITIES: Record<string, number[]> = {
   min: [0, 3, 7],
   sus2: [0, 2, 7],
   '5': [0, 7, 12],
+  sus4: [0, 5, 7],
+  // pentatonic-safe copies that low complexity never simplifies (madd9 -> m7 would
+  // add a minor 7th that hirajoshi/yo don't have)
+  kmadd9: [0, 3, 7, 14],
+  kadd9: [0, 4, 7, 14],
+  k7sus: [0, 5, 7, 10, 14],
 }
 
 /** "simple" fallbacks used when complexity is low */
@@ -35,7 +41,7 @@ const SIMPLIFY: Record<string, string> = {
 }
 
 export type Chord = [degree: number, quality: string]
-export type ModeId = 'major' | 'minor' | 'dorian' | 'mixolydian' | 'lydian' | 'phrygian'
+export type ModeId = 'major' | 'minor' | 'dorian' | 'mixolydian' | 'lydian' | 'phrygian' | 'hirajoshi' | 'yo'
 
 export const MODE_SCALES: Record<ModeId, number[]> = {
   major: [0, 2, 4, 5, 7, 9, 11],
@@ -44,6 +50,9 @@ export const MODE_SCALES: Record<ModeId, number[]> = {
   mixolydian: [0, 2, 4, 5, 7, 9, 10],
   lydian: [0, 2, 4, 6, 7, 9, 11],
   phrygian: [0, 1, 3, 5, 7, 8, 10],
+  // Japanese pentatonics: hirajoshi (minor, koto tuning) and yo (open, folk)
+  hirajoshi: [0, 2, 3, 7, 8],
+  yo: [0, 2, 5, 7, 9],
 }
 export const PENTATONIC: Record<ModeId, number[]> = {
   major: [0, 2, 4, 7, 9],
@@ -52,9 +61,11 @@ export const PENTATONIC: Record<ModeId, number[]> = {
   mixolydian: [0, 2, 4, 7, 9],
   lydian: [0, 2, 4, 7, 9],
   phrygian: [0, 3, 5, 7, 10],
+  hirajoshi: [0, 2, 3, 7, 8],
+  yo: [0, 2, 5, 7, 9],
 }
 
-export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa' | 'rock' | 'techno' | 'funk' | 'dub' | 'chip'
+export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa' | 'rock' | 'techno' | 'funk' | 'dub' | 'chip' | 'citypop' | 'koto' | 'amapiano'
 
 interface ProgEntry {
   mode: ModeId
@@ -130,6 +141,29 @@ const PROGS: ProgEntry[] = [
   // ---- chip
   { mode: 'major', flavors: ['chip'], chords: [[0, 'maj'], [9, 'min'], [2, 'min'], [7, 'maj']] },
   { mode: 'minor', flavors: ['chip'], chords: [[0, 'min'], [5, 'min'], [7, 'maj'], [0, 'min']] },
+  // ---- city pop (royal road IV-V-iii-vi, "just the two of us" IV-III7-vi, ii-V-iii-VI)
+  { mode: 'major', flavors: ['citypop'], chords: [[5, 'maj9'], [7, '13'], [4, 'm7'], [9, 'm9']] },
+  { mode: 'major', flavors: ['citypop'], chords: [[5, 'maj9'], [4, '7#9'], [9, 'm9'], [0, '9']] },
+  { mode: 'major', flavors: ['citypop'], chords: [[2, 'm9'], [7, '13'], [4, 'm7'], [9, '7b9']] },
+  { mode: 'major', flavors: ['citypop'], chords: [[0, 'maj9'], [9, 'm9'], [5, 'maj9'], [7, '7sus']] },
+  { mode: 'major', flavors: ['citypop'], chords: [[5, 'maj7#11'], [7, '9'], [9, 'm9'], [2, 'm9']] },
+  { mode: 'dorian', flavors: ['citypop'], chords: [[0, 'm9'], [5, '9'], [10, 'maj9'], [3, 'maj9']] },
+  { mode: 'minor', flavors: ['citypop'], chords: [[8, 'maj9'], [10, '13'], [7, 'm7'], [0, 'm9']] },
+  // ---- koto (chords built only from the pentatonic's own tones)
+  { mode: 'hirajoshi', flavors: ['koto'], chords: [[0, 'kmadd9'], [8, 'maj7'], [0, 'kmadd9'], [7, 'sus4']] },
+  { mode: 'hirajoshi', flavors: ['koto'], chords: [[8, 'maj7'], [7, 'sus4'], [0, 'kmadd9'], [0, 'sus2']] },
+  { mode: 'hirajoshi', flavors: ['koto'], chords: [[0, 'sus2'], [8, 'maj7'], [7, 'sus4'], [0, 'min']] },
+  { mode: 'yo', flavors: ['koto'], chords: [[0, 'sus2'], [5, 'kadd9'], [2, 'm7'], [7, 'k7sus']] },
+  { mode: 'yo', flavors: ['koto'], chords: [[2, 'm11'], [0, 'sus2'], [5, 'kadd9'], [7, 'sus4']] },
+  { mode: 'yo', flavors: ['koto'], chords: [[5, 'kadd9'], [7, 'k7sus'], [2, 'm7'], [0, 'sus2']] },
+  { mode: 'minor', flavors: ['koto'], chords: [[0, 'm9'], [8, 'maj7'], [5, 'm7'], [0, 'm9']] },
+  // ---- amapiano (jazzy two/four-chord vamps)
+  { mode: 'minor', flavors: ['amapiano'], chords: [[0, 'm9'], [0, 'm9'], [5, 'm9'], [5, 'm9']] },
+  { mode: 'minor', flavors: ['amapiano'], chords: [[0, 'm11'], [8, 'maj9'], [3, 'maj9'], [10, '13']] },
+  { mode: 'dorian', flavors: ['amapiano'], chords: [[0, 'm9'], [5, '13'], [0, 'm9'], [10, 'maj9']] },
+  { mode: 'dorian', flavors: ['amapiano'], chords: [[0, 'm11'], [2, 'm7'], [3, 'maj9'], [2, 'm7']] },
+  { mode: 'major', flavors: ['amapiano'], chords: [[0, 'maj9'], [9, 'm9'], [2, 'm9'], [7, '13']] },
+  { mode: 'major', flavors: ['amapiano'], chords: [[5, 'maj9'], [4, 'm7'], [2, 'm9'], [0, '6/9']] },
 ]
 
 export function pickProgression(rng: Rng, flavors: ProgFlavor[], mode: ModeId | null, complexity: number): { mode: ModeId; chords: Chord[] } {

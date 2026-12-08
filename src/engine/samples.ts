@@ -78,9 +78,16 @@ export interface Kit {
 
 interface KitParams {
   kick: { f0: number; sweep: number; tau: number; decay: number; drive: number; click: number; len: number }
-  snare: 'acoustic' | 'soft' | 'brush' | 'clap' | 'crisp' | 'chip'
+  snare: 'acoustic' | 'soft' | 'brush' | 'clap' | 'crisp' | 'chip' | 'gated'
   hatDecay: number
   hatTone: number
+  /** woodblock instead of a rim click */
+  rim?: 'wood'
+  /** what the 'perc' slot holds: soft conga (default), slapped conga, or a taiko */
+  perc?: 'conga' | 'slap' | 'taiko'
+  shakerLen?: number
+  /** tom pitch (Hz) */
+  tomF?: number
 }
 
 const KITS: Record<KitId, KitParams> = {
@@ -93,6 +100,12 @@ const KITS: Record<KitId, KitParams> = {
   '909': { kick: { f0: 50, sweep: 160, tau: 0.035, decay: 0.32, drive: 2.6, click: 0.2, len: 0.55 }, snare: 'crisp', hatDecay: 0.022, hatTone: 8000 },
   break: { kick: { f0: 52, sweep: 100, tau: 0.03, decay: 0.18, drive: 2.0, click: 0.25, len: 0.4 }, snare: 'crisp', hatDecay: 0.025, hatTone: 7000 },
   chip: { kick: { f0: 50, sweep: 140, tau: 0.04, decay: 0.15, drive: 1, click: 0, len: 0.3 }, snare: 'chip', hatDecay: 0.02, hatTone: 6000 },
+  // LinnDrum-ish 80s pop: punchy short kick, gated-reverb snare, bright hats
+  linn: { kick: { f0: 56, sweep: 120, tau: 0.02, decay: 0.16, drive: 1.7, click: 0.22, len: 0.35 }, snare: 'gated', hatDecay: 0.017, hatTone: 9500, perc: 'slap', tomF: 140 },
+  // taiko & woodblocks: deep skin kick, soft snare, hollow wood, low toms
+  wood: { kick: { f0: 64, sweep: 40, tau: 0.03, decay: 0.38, drive: 1.15, click: 0.12, len: 0.9 }, snare: 'soft', hatDecay: 0.014, hatTone: 8500, rim: 'wood', perc: 'taiko', shakerLen: 0.12, tomF: 80 },
+  // amapiano: deep round kick, wide clap, long swishy shakers, slapped congas
+  deep: { kick: { f0: 47, sweep: 75, tau: 0.03, decay: 0.32, drive: 1.35, click: 0.08, len: 0.6 }, snare: 'clap', hatDecay: 0.016, hatTone: 9000, perc: 'slap', shakerLen: 0.13, tomF: 120 },
 }
 
 function makeKick(rng: Rng, sr: number, p: KitParams['kick']): Buf {
@@ -111,7 +124,7 @@ function makeKick(rng: Rng, sr: number, p: KitParams['kick']): Buf {
 }
 
 function makeSnare(rng: Rng, sr: number, kind: KitParams['snare']): Buf {
-  const len = kind === 'brush' ? 0.35 : 0.5
+  const len = kind === 'brush' ? 0.35 : kind === 'gated' ? 0.34 : 0.5
   const n = Math.floor(len * sr)
   const y = new Float32Array(n)
   const nz = filt(filt(noise(rng, n), 'hp', kind === 'crisp' ? 1500 : 900, 0.7, sr), 'lp', kind === 'soft' ? 4500 : 7000, 0.7, sr)
@@ -135,6 +148,13 @@ function makeSnare(rng: Rng, sr: number, kind: KitParams['snare']): Buf {
       case 'chip':
         v = (Math.floor(nz[i] * 6) / 6) * Math.exp(-t / 0.07)
         break
+      case 'gated': {
+        // crack + body, then a dense reverb plateau chopped off by a noise gate
+        const gate = t < 0.24 ? 1 : Math.max(0, 1 - (t - 0.24) / 0.025)
+        v = 0.75 * nz[i] * Math.exp(-t / 0.05) + 0.5 * Math.sin(2 * Math.PI * 205 * t) * Math.exp(-t / 0.04)
+        v += 0.32 * nz[i] * (1 - Math.exp(-t / 0.012)) * gate * Math.exp(-t / 0.5)
+        break
+      }
       case 'clap': {
         let e = 0
         for (const o of [0, 0.011, 0.022]) if (t >= o) e += Math.exp(-(t - o) / (o === 0.022 ? 0.13 : 0.008))
@@ -189,8 +209,8 @@ function makeRide(rng: Rng, sr: number): Buf {
   return edges(normalize(y, 0.7), sr, 0.4)
 }
 
-function makeShaker(rng: Rng, sr: number): Buf {
-  const n = Math.floor(0.09 * sr)
+function makeShaker(rng: Rng, sr: number, len = 0.09): Buf {
+  const n = Math.floor(len * sr)
   const y = filt(filt(noise(rng, n), 'hp', 4000, 0.7, sr), 'lp', 11000, 0.7, sr)
   for (let i = 0; i < n; i++) y[i] *= Math.sin(Math.PI * Math.min(1, i / n)) ** 2
   return normalize(y, 0.8)
@@ -217,16 +237,33 @@ function makeRim(rng: Rng, sr: number): Buf {
   return edges(normalize(y, 0.85), sr, 0.3)
 }
 
-function makePerc(rng: Rng, sr: number): Buf {
-  // soft conga / tom
-  const n = Math.floor(0.35 * sr)
+function makePerc(rng: Rng, sr: number, kind: KitParams['perc'] = 'conga'): Buf {
+  // soft conga / tom; 'slap': open conga with a slap transient; 'taiko': big low drum
+  const taiko = kind === 'taiko'
+  const n = Math.floor((taiko ? 0.8 : 0.35) * sr)
   const y = new Float32Array(n)
-  const f = rng.range(180, 260)
+  const f = taiko ? rng.range(88, 104) : kind === 'slap' ? rng.range(280, 360) : rng.range(180, 260)
+  const nz = kind === 'conga' ? null : filt(noise(rng, n), 'bp', taiko ? 900 : 2200, 0.9, sr)
   let ph = 0
   for (let i = 0; i < n; i++) {
     const t = i / sr
-    ph += (2 * Math.PI * f * (1 + 0.25 * Math.exp(-t / 0.02))) / sr
-    y[i] = Math.sin(ph) * Math.exp(-t / 0.12)
+    ph += (2 * Math.PI * f * (1 + (taiko ? 0.45 : 0.25) * Math.exp(-t / (taiko ? 0.035 : 0.02)))) / sr
+    y[i] = Math.sin(ph) * Math.exp(-t / (taiko ? 0.3 : kind === 'slap' ? 0.09 : 0.12))
+    if (taiko) y[i] += 0.3 * Math.sin(ph * 1.5) * Math.exp(-t / 0.12)
+    if (nz) y[i] += (taiko ? 0.5 : 0.9) * nz[i] * Math.exp(-t / (taiko ? 0.012 : 0.006))
+  }
+  return edges(normalize(y, 0.85), sr, 0.3)
+}
+
+function makeWoodblock(rng: Rng, sr: number): Buf {
+  // hollow wooden tock: two inharmonic modes and a tiny knock of noise
+  const n = Math.floor(0.12 * sr)
+  const f = rng.range(780, 900)
+  const nz = filt(noise(rng, n), 'bp', 2500, 1.2, sr)
+  const y = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    y[i] = (Math.sin(2 * Math.PI * f * t) + 0.45 * Math.sin(2 * Math.PI * f * 2.62 * t) * Math.exp(-t / 0.01)) * Math.exp(-t / 0.035) + 0.3 * nz[i] * Math.exp(-t / 0.003)
   }
   return edges(normalize(y, 0.85), sr, 0.3)
 }
@@ -249,10 +286,10 @@ function makeClap(rng: Rng, sr: number): Buf {
   return makeSnare(rng, sr, 'clap')
 }
 
-function makeTom(rng: Rng, sr: number, chip: boolean): Buf {
+function makeTom(rng: Rng, sr: number, chip: boolean, f0?: number): Buf {
   const n = Math.floor(0.5 * sr)
   const y = new Float32Array(n)
-  const f = rng.range(105, 125)
+  const f = f0 === undefined ? rng.range(105, 125) : f0 * rng.range(0.92, 1.08)
   let ph = 0
   const nz = filt(noise(rng, n), 'lp', 3000, 0.7, sr)
   for (let i = 0; i < n; i++) {
@@ -282,16 +319,16 @@ export function getKit(id: KitId, sr: number): Kit {
   const kit: Kit = {
     kick: rr(() => makeKick(rng, sr, p.kick), 2),
     snare: rr(() => makeSnare(rng, sr, p.snare)),
-    rim: rr(() => makeRim(rng, sr), 2),
+    rim: rr(() => (p.rim === 'wood' ? makeWoodblock(rng, sr) : makeRim(rng, sr)), 2),
     hat: rr(() => makeHat(rng, sr, p.hatDecay, p.hatTone, 0.09), 4),
     ohat: rr(() => makeHat(rng, sr, 0.11, p.hatTone, 0.35), 2),
-    shaker: rr(() => makeShaker(rng, sr), 4),
+    shaker: rr(() => makeShaker(rng, sr, p.shakerLen), 4),
     ride: rr(() => makeRide(rng, sr), 2),
     brush: rr(() => makeBrush(rng, sr), 3),
-    perc: rr(() => makePerc(rng, sr), 3),
+    perc: rr(() => makePerc(rng, sr, p.perc), 3),
     crash: rr(() => makeCrash(rng, sr), 2),
     clap: rr(() => makeClap(rng, sr), 3),
-    tom: rr(() => makeTom(rng, sr, id === 'chip'), 1),
+    tom: rr(() => makeTom(rng, sr, id === 'chip', p.tomF), 1),
   }
   if (id === 'chip') for (const k of Object.keys(kit) as (keyof Kit)[]) kit[k] = kit[k].map((b) => bitify(b, k === 'kick' ? 6 : 4))
   kitCache.set(ck, kit)
@@ -301,23 +338,30 @@ export function getKit(id: KitId, sr: number): Kit {
 // ---------------------------------------------------------------- Karplus-Strong nylon guitar
 const ksCache = new Map<string, Buf>()
 
-export function ksPluck(midi: number, sr: number): Buf {
-  const ck = `${midi}@${sr}`
+/**
+ * nylon: soft fingered pluck with a guitar body; electric: picked near the bridge,
+ * bright and long, no body; koto: silk string plucked with a pick (tsume), bright
+ * attack that dulls quickly, resonant paulownia box.
+ */
+export type PluckKind = 'nylon' | 'electric' | 'koto'
+
+export function ksPluck(midi: number, sr: number, kind: PluckKind = 'nylon'): Buf {
+  const ck = kind === 'nylon' ? `${midi}@${sr}` : `${kind}${midi}@${sr}`
   const hit = ksCache.get(ck)
   if (hit) return hit
   const f = 440 * Math.pow(2, (midi - 69) / 12)
-  const rng = new Rng(midi * 977)
-  const n = Math.floor(2.6 * sr)
+  const rng = new Rng(midi * 977 + (kind === 'nylon' ? 0 : kind === 'electric' ? 1 : 2))
+  const n = Math.floor((kind === 'koto' ? 2.2 : 2.6) * sr)
   const period = sr / f
   const N = Math.floor(period)
   const frac = period - N
   const line = new Float32Array(N + 2)
   // excitation: soft-plucked (low passed) noise, plucked ~1/5 along the string
-  const ex = filt(noise(rng, N + 2), 'lp', Math.min(5000, f * 10), 0.6, sr)
-  const pick = Math.max(1, Math.floor(N / 5))
+  const ex = filt(noise(rng, N + 2), 'lp', kind === 'nylon' ? Math.min(5000, f * 10) : kind === 'koto' ? Math.min(7000, f * 16) : Math.min(7000, f * 18), 0.6, sr)
+  const pick = Math.max(1, Math.floor(N / (kind === 'nylon' ? 5 : kind === 'electric' ? 9 : 7)))
   for (let i = 0; i < N + 2; i++) line[i] = ex[i] - (i >= pick ? ex[i - pick] : 0)
   const y = new Float32Array(n)
-  const damp = midi < 55 ? 0.9985 : midi < 67 ? 0.997 : 0.995
+  const damp = (midi < 55 ? 0.9985 : midi < 67 ? 0.997 : 0.995) + (kind === 'electric' ? 0.0012 : kind === 'koto' ? -0.0008 : 0)
   let idx = 0
   let prev = 0
   for (let i = 0; i < n; i++) {
@@ -333,8 +377,15 @@ export function ksPluck(midi: number, sr: number): Buf {
     y[i] = out
   }
   // body resonance
-  const body = new Biquad('bp', 220, 1.2, sr)
-  for (let i = 0; i < n; i++) y[i] = y[i] * 0.8 + body.run(y[i]) * 0.6
+  if (kind === 'nylon') {
+    const body = new Biquad('bp', 220, 1.2, sr)
+    for (let i = 0; i < n; i++) y[i] = y[i] * 0.8 + body.run(y[i]) * 0.6
+  } else if (kind === 'koto') {
+    // long hollow box: a low and a mid resonance, plus a little buzz of the bridge
+    const b1 = new Biquad('bp', 330, 2.2, sr)
+    const b2 = new Biquad('bp', 1250, 1.6, sr)
+    for (let i = 0; i < n; i++) y[i] = y[i] * 0.75 + b1.run(y[i]) * 0.7 + b2.run(y[i]) * 0.35
+  } else filt(y, 'hp', 120, 0.7, sr)
   edges(normalize(y, 0.8), sr, 0.2)
   ksCache.set(ck, y)
   return y

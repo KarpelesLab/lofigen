@@ -14,12 +14,12 @@ const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shake
 
 /** instruments that go through a distortion + cabinet stage on their bus */
 const DRIVE: Partial<Record<string, [drive: number, cab: number]>> = {
-  distguitar: [7, 4200], distlead: [9, 4500], reese: [2.2, 2500], acid: [2, 6000], organ: [1.6, 7000], clav: [1.4, 8000],
+  distguitar: [7, 4200], distlead: [9, 4500], reese: [2.2, 2500], acid: [2, 6000], organ: [1.6, 7000], clav: [1.4, 8000], logdrum: [2.4, 3200],
 }
 
 const KEYS_GAIN: Record<string, number> = {
   rhodes: 1.05, wurli: 0.95, piano: 1.2, guitar: 1.1, vibes: 1.0, musicbox: 0.85, synthkeys: 1.3, distguitar: 0.3, organ: 1.3,
-  clav: 1.0, stab: 1.7, pluck: 1.5, chip: 1.3, harp: 1.0, marimba: 1.1,
+  clav: 1.0, stab: 1.7, pluck: 1.5, chip: 1.3, harp: 1.0, marimba: 1.1, epiano: 1.1, cleangtr: 1.5, koto: 1.0,
 }
 
 export interface RenderedSong {
@@ -364,13 +364,13 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score, stems: 
       sh.connect(lp).connect(hp)
       dest = sh
     }
-    const bassGain: Record<string, number> = { '808': 0.13, acid: 0.55, reese: 0.3, pick: 0.42, slap: 0.4, chipbass: 0.32 }
+    const bassGain: Record<string, number> = { '808': 0.13, acid: 0.55, reese: 0.3, pick: 0.42, slap: 0.4, chipbass: 0.32, dxbass: 0.65, logdrum: 0.17 }
     const bass = part(bassGain[plan.bass] ?? 0.42, drive(plan.bass, dest), 0)
     play(plan.bass, sc.bass, bass, tone.bass)
   }
 
   if (sc.drums.length) {
-    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 1.2, '808': 0.5, rock: 0.42, '909': 0.28, break: 0.42, chip: 0.4 }[plan.kit])
+    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 1.2, '808': 0.5, rock: 0.42, '909': 0.28, break: 0.42, chip: 0.4, linn: 0.55, wood: 0.5, deep: 0.45 }[plan.kit])
     if (plan.kit === 'dusty' || plan.kit === 'tight') {
       const sh = ctx.createWaveShaper()
       sh.curve = tanhCurve(plan.kit === 'dusty' ? 1.6 : 1.3)

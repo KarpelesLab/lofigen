@@ -20,6 +20,8 @@ const HARM: Record<string, number[]> = {
   melodica: [1, 0.5, 0.55, 0.3, 0.3, 0.18, 0.15, 0.1, 0.08],
   // glottal pulse: ~-12 dB/oct source spectrum, rich enough for formants to bite
   glottal: Array.from({ length: 48 }, (_, i) => 1 / (i + 1) ** 1.25),
+  // bamboo bore: strong octave, weak upper partials (hollow, breathy)
+  shaku: [1, 0.42, 0.14, 0.08, 0.03],
 }
 
 // soprano-ish vowel formants [F1, F2, F3] and relative levels
@@ -589,6 +591,146 @@ export class Instruments {
         const amp = this.gain(0)
         const stop = this.env(amp.gain, t, d, { a: 0.001, peak: v * 0.7, tau: 3, sus: 0.9, rel: 0.02 })
         this.osc('triangle', f, t, stop).connect(amp).connect(out)
+        break
+      }
+      // ---- city pop / koto / amapiano voices
+      case 'epiano': {
+        // DX-style FM electric piano: a soft 1:1 body plus a 14:1 "tine" ding,
+        // on two slightly detuned carriers (built-in chorus shimmer)
+        const amp = this.gain(0)
+        const dec = (m < 60 ? 1.5 : m < 72 ? 1.0 : 0.65) * dk
+        const stop = this.env(amp.gain, t, d, { a: 0.003, peak: v * 0.36, tau: dec, sus: 0, rel: 0.3 }) + 0.2
+        const c1 = this.osc('sine', f, t, stop, -dt * 0.35)
+        const c2 = this.osc('sine', f, t, stop, dt * 0.35)
+        const mb = this.osc('sine', f, t, stop)
+        const mbg = this.gain(0)
+        const I = (0.5 + 1.1 * v) * br
+        mbg.gain.setValueAtTime(I * f, t)
+        mbg.gain.setTargetAtTime(I * f * 0.15, t, 0.3)
+        mb.connect(mbg).connect(c1.frequency)
+        if (f * 14 < this.sr * 0.45) {
+          const mt = this.osc('sine', f * 14, t, t + 0.5)
+          const mtg = this.gain(0)
+          // index ~1-2.5 at the strike: strong 13f/15f sidebands that die in ~50 ms
+          mtg.gain.setValueAtTime(f * 14 * (0.5 + 1.1 * v) * br * (m < 72 ? 1 : 0.5) * (0.6 + 0.8 * T.character), t)
+          mtg.gain.setTargetAtTime(0, t, 0.05)
+          mt.connect(mtg).connect(c2.frequency)
+        }
+        c1.connect(amp)
+        c2.connect(this.gain(0.8)).connect(amp)
+        amp.connect(out)
+        break
+      }
+      case 'cleangtr': {
+        // clean single-coil through a chorus: two copies of a bright picked
+        // string, detuned a few cents apart, thinned out below 200 Hz
+        const buf = this.buf(`kse${m}`, ksPluck(m, this.sr, 'electric'))
+        const amp = this.gain(0)
+        const off = Math.max(t + d, t + 0.04)
+        amp.gain.setValueAtTime(0, t)
+        amp.gain.linearRampToValueAtTime(v * 1.1, t + 0.002)
+        amp.gain.setTargetAtTime(0, off, 0.03)
+        const hp = this.filter('highpass', 200, 0.7)
+        const lp = this.filter('lowpass', 3500 + 3500 * T.bright, 0.8)
+        const cents = 4 + 8 * T.detune
+        const end = Math.min(off + 0.3, t + buf.duration)
+        for (const c of [-cents, cents]) {
+          const src = ctx.createBufferSource()
+          src.buffer = buf
+          src.playbackRate.value = 2 ** (c / 1200)
+          src.connect(hp)
+          src.start(t + (c > 0 ? 0.007 : 0))
+          src.stop(end + 0.01)
+        }
+        hp.connect(lp).connect(amp).connect(out)
+        this.curEnd = Math.max(this.curEnd, end + 0.02)
+        break
+      }
+      case 'koto': {
+        // silk string plucked with a tsume: the pitch settles a few cents after the
+        // attack, long notes get a slow yuri vibrato from the left-hand press
+        const buf = this.buf(`ksk${m}`, ksPluck(m, this.sr, 'koto'))
+        const src = ctx.createBufferSource()
+        src.buffer = buf
+        const amp = this.gain(0)
+        const off = Math.max(t + d, t + 0.25)
+        // a few ms of nail-on-silk attack instead of an instantaneous edge
+        amp.gain.setValueAtTime(0, t)
+        amp.gain.linearRampToValueAtTime(v * 2, t + 0.004)
+        amp.gain.setTargetAtTime(0, off, 0.12)
+        const end = Math.min(off + 0.6, t + buf.duration)
+        src.playbackRate.setValueAtTime(1.008, t)
+        src.playbackRate.setTargetAtTime(1, t, 0.035)
+        if (d > 0.7) {
+          const l = this.osc('sine', 4.5, t, end)
+          const lg = this.gain(0)
+          lg.gain.setValueAtTime(0, t + 0.3)
+          lg.gain.linearRampToValueAtTime(0.0025 + 0.004 * T.character, t + 0.9)
+          l.connect(lg).connect(src.playbackRate)
+        }
+        src.connect(amp).connect(out)
+        src.start(t)
+        src.stop(end)
+        this.curEnd = Math.max(this.curEnd, end)
+        break
+      }
+      case 'shakuhachi': {
+        // bamboo flute: a "meri" scoop up into the note, breath noise that is as
+        // much the sound as the tone, a chiff on attack and a late, deepening vibrato
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.09, peak: v * 0.42, tau: 0.8, sus: 0.9, rel: 0.18 })
+        const o = this.osc('shaku', f * 0.96, t, stop)
+        o.frequency.setTargetAtTime(f, t + 0.02, 0.06)
+        if (d > 0.4) this.vibrato(o.frequency, t, stop, 4.6, f * (0.006 + 0.008 * T.character), Math.min(0.9, d * 0.6))
+        const lp = this.filter('lowpass', f * (3 + 3 * T.bright), 0.7)
+        o.connect(lp).connect(amp).connect(out)
+        const nz = ctx.createBufferSource()
+        nz.buffer = this.noiseBuf
+        nz.loop = true
+        const bp = this.filter('bandpass', Math.min(f * 2, 4000), 1.3)
+        const nlp = this.filter('lowpass', Math.min(f * 4, 6000), 0.7)
+        const ng = this.gain(0)
+        this.env(ng.gain, t, d, { a: 0.015, peak: v * 0.3 * br, tau: 0.09, sus: 0.3 + 0.2 * T.character, rel: 0.15 })
+        nz.connect(bp).connect(nlp).connect(ng).connect(out)
+        nz.start(t, (m * 0.191) % 1.5)
+        nz.stop(stop)
+        break
+      }
+      case 'dxbass': {
+        // 80s FM bass: a 1:1 modulator whose index snaps shut (bright pluck,
+        // round tail) over a sine sub
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.6, tau: 0.45 * dk, sus: 0.45, rel: 0.05 })
+        const c = this.osc('sine', f, t, stop)
+        const mo = this.osc('sine', f, t, stop)
+        const mg = this.gain(0)
+        const I = (1.2 + 2.4 * v) * br
+        mg.gain.setValueAtTime(I * f, t)
+        mg.gain.setTargetAtTime(I * f * 0.18, t, 0.06 + 0.06 * T.decay)
+        mo.connect(mg).connect(c.frequency)
+        c.connect(amp)
+        this.osc('sine', f, t, stop).connect(this.gain(0.5)).connect(amp)
+        amp.connect(out)
+        break
+      }
+      case 'logdrum': {
+        // amapiano log drum: a pitched, knocking hit - fast downward pitch blip,
+        // a nasal square layer whose filter snaps shut, gliding into the next note
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.75, tau: 0.32 * dk, sus: 0.18, rel: 0.07 })
+        const target = ev.slide !== undefined ? mtof(ev.slide) : 0
+        const sl = Math.max(t + 0.06, t + d - 0.14)
+        const o = this.osc('sine', f * 1.9, t, stop)
+        o.frequency.setTargetAtTime(f, t, 0.012)
+        const sq = this.osc('square', f * 1.9, t, stop)
+        sq.frequency.setTargetAtTime(f, t, 0.012)
+        if (target) for (const x of [o, sq]) x.frequency.setTargetAtTime(target, sl, 0.04)
+        const lp = this.filter('lowpass', f * (6 + 6 * T.bright), 2 + 3 * T.character)
+        lp.frequency.setTargetAtTime(f * 1.6, t, 0.05)
+        const sg = this.gain(0.35)
+        sq.connect(lp).connect(sg).connect(amp)
+        o.connect(amp)
+        amp.connect(out)
         break
       }
       case 'pad:none':

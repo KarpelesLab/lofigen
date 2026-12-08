@@ -3,23 +3,27 @@ import type { Chord, ModeId, ProgFlavor } from './theory'
 export type KeysInst =
   | 'rhodes' | 'wurli' | 'piano' | 'guitar' | 'vibes' | 'musicbox' | 'synthkeys'
   | 'distguitar' | 'organ' | 'clav' | 'stab' | 'pluck' | 'chip' | 'harp' | 'marimba'
+  | 'epiano' | 'cleangtr' | 'koto'
 export type LeadInst =
   | 'flute' | 'bell' | 'softsaw' | 'whistle' | 'vibes' | 'musicbox' | 'guitar' | 'none'
   | 'distlead' | 'supersaw' | 'brass' | 'pluck' | 'melodica' | 'chiplead' | 'marimba' | 'kalimba' | 'sax' | 'vox'
-export type BassInst = 'round' | 'upright' | '808' | 'synth' | 'acid' | 'reese' | 'pick' | 'slap' | 'chipbass'
+  | 'shakuhachi' | 'koto'
+export type BassInst = 'round' | 'upright' | '808' | 'synth' | 'acid' | 'reese' | 'pick' | 'slap' | 'chipbass' | 'dxbass' | 'logdrum'
 export type PadInst = 'warm' | 'strings' | 'choir' | 'none'
 export type DrumFeel =
   | 'boombap' | 'chillhop' | 'jazz' | 'bossa' | 'halftime' | 'ambient' | 'none'
   | 'rock' | 'fourfloor' | 'house' | 'breakbeat' | 'funk' | 'disco' | 'onedrop' | 'outrun'
-export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909' | 'break' | 'chip'
-export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16'
-export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub'
+  | 'citypop' | 'zen' | 'amapiano'
+export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909' | 'break' | 'chip' | 'linn' | 'wood' | 'deep'
+export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16' | 'citypop' | 'koto' | 'amapiano'
+export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub' | 'citypop' | 'koto' | 'logdrum'
 export type SectionType = 'intro' | 'A' | 'B' | 'break' | 'bridge' | 'build' | 'outro'
 export type Ending = 'ring' | 'fade' | 'tapestop' | 'mix'
 
 export type StyleId =
   | 'chillhop' | 'jazz' | 'sleepy' | 'boombap' | 'bossa' | 'dusk' | 'rainy'
   | 'indie' | 'techno' | 'house' | 'dnb' | 'outrun' | 'funk' | 'dub' | 'chip'
+  | 'citypop' | 'koto' | 'amapiano'
 
 export type SongForm = 'song' | 'club'
 
