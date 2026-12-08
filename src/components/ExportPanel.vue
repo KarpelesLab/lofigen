@@ -1,0 +1,276 @@
+<script setup lang="ts">
+import { computed, ref, toRaw } from 'vue'
+import { exportPlanned, fmt } from '../engine/exporter'
+import { planMix } from '../engine/planner'
+import { NOTE_NAMES } from '../engine/theory'
+import { randomSeed, state } from '../store'
+
+const props = defineProps<{ liveSeed: number }>()
+
+const h = ref(0)
+const m = ref(30)
+const s = ref(0)
+const sampleRate = ref(44100)
+const seed = ref(props.liveSeed)
+const busy = ref(false)
+const progress = ref(0)
+const message = ref('')
+const error = ref('')
+const result = ref<{ url: string; name: string; size: number } | null>(null)
+const copied = ref(false)
+let abort: AbortController | null = null
+
+const duration = computed(() => Math.max(0, h.value * 3600 + m.value * 60 + s.value))
+const valid = computed(() => duration.value >= 20 && duration.value <= 4 * 3600)
+const sizeMB = computed(() => (duration.value * sampleRate.value * 4) / 1e6)
+
+const presets = [
+  ['1 min', 60],
+  ['3 min', 180],
+  ['10 min', 600],
+  ['30 min', 1800],
+  ['1 hour', 3600],
+  ['2 hours', 7200],
+] as const
+
+function setDur(sec: number) {
+  h.value = Math.floor(sec / 3600)
+  m.value = Math.floor((sec % 3600) / 60)
+  s.value = sec % 60
+}
+
+const mix = computed(() => (valid.value ? planMix(seed.value, state.gen, duration.value) : null))
+const tracklist = computed(() =>
+  mix.value ? mix.value.songs.map((p, i) => `${fmt(mix.value!.starts[i])} ${p.title}`).join('\n') : '',
+)
+
+async function copyTracklist() {
+  await navigator.clipboard.writeText(tracklist.value)
+  copied.value = true
+  setTimeout(() => (copied.value = false), 1500)
+}
+
+async function render() {
+  if (!mix.value || busy.value) return
+  error.value = ''
+  if (result.value) URL.revokeObjectURL(result.value.url)
+  result.value = null
+  busy.value = true
+  progress.value = 0
+  abort = new AbortController()
+  const t0 = performance.now()
+  try {
+    const { songs, starts } = mix.value
+    const blob = await exportPlanned(songs, starts, duration.value, {
+      fx: structuredClone(toRaw(state.fx)),
+      sampleRate: sampleRate.value,
+      signal: abort.signal,
+      onProgress: (p) => {
+        progress.value = p.frac
+        const el = (performance.now() - t0) / 1000
+        const eta = p.frac > 0.03 ? ` · ~${fmt((el / p.frac) * (1 - p.frac))} left` : ''
+        message.value = p.message + eta
+      },
+    })
+    const name = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}.wav`
+    result.value = { url: URL.createObjectURL(blob), name, size: blob.size }
+    const a = document.createElement('a')
+    a.href = result.value.url
+    a.download = name
+    a.click()
+    message.value = `Rendered ${fmt(duration.value)} in ${fmt((performance.now() - t0) / 1000)}`
+  } catch (e) {
+    if ((e as Error).name !== 'AbortError') error.value = String(e)
+    message.value = ''
+  } finally {
+    busy.value = false
+    abort = null
+  }
+}
+
+function cancel() {
+  abort?.abort()
+}
+
+const keyName = (k: number) => NOTE_NAMES[k]
+</script>
+
+<template>
+  <section class="panel export">
+    <h2>Take it home</h2>
+    <p class="hint">Render a mix to a WAV file. Songs are fitted so the last one ends exactly on time. The current vibe and effects are used.</p>
+
+    <div class="label">Length</div>
+    <div class="dur">
+      <label><input v-model.number="h" type="number" min="0" max="4" class="mono" /><span>h</span></label>
+      <label><input v-model.number="m" type="number" min="0" max="59" class="mono" /><span>m</span></label>
+      <label><input v-model.number="s" type="number" min="0" max="59" class="mono" /><span>s</span></label>
+    </div>
+    <div class="presets">
+      <button v-for="[l, v] in presets" :key="l" class="btn small ghost" :class="{ on: duration === v }" @click="setDur(v)">{{ l }}</button>
+    </div>
+
+    <div class="row2">
+      <div>
+        <div class="label">Seed</div>
+        <div class="seed">
+          <input v-model.number="seed" type="number" class="mono" />
+          <button class="btn small ghost" title="Random seed" @click="seed = randomSeed()">🎲</button>
+          <button class="btn small ghost" title="Use the live player's seed" @click="seed = liveSeed">live</button>
+        </div>
+      </div>
+      <div>
+        <div class="label">Sample rate</div>
+        <select v-model.number="sampleRate" class="mono">
+          <option :value="44100">44.1 kHz</option>
+          <option :value="48000">48 kHz</option>
+        </select>
+      </div>
+    </div>
+
+    <div v-if="mix" class="tracks">
+      <div class="label">
+        Tracklist · {{ mix.songs.length }} song{{ mix.songs.length > 1 ? 's' : '' }}
+        <button class="btn small ghost copy" @click="copyTracklist">{{ copied ? 'copied ✓' : 'copy' }}</button>
+      </div>
+      <ol>
+        <li v-for="(p, i) in mix.songs" :key="i">
+          <span class="mono t">{{ fmt(mix.starts[i]) }}</span>
+          <span class="title">{{ p.title }}</span>
+          <span class="meta">{{ p.styleName }} · {{ keyName(p.key) }} {{ p.mode }} · {{ Math.round(p.bpm) }}</span>
+        </li>
+      </ol>
+    </div>
+    <p v-else class="warn">Pick a length between 20 seconds and 4 hours.</p>
+
+    <div class="go">
+      <button v-if="!busy" class="btn primary" :disabled="!valid" @click="render">Render WAV · {{ sizeMB < 1000 ? sizeMB.toFixed(0) + ' MB' : (sizeMB / 1000).toFixed(2) + ' GB' }}</button>
+      <button v-else class="btn" @click="cancel">Cancel</button>
+      <a v-if="result && !busy" class="btn ghost" :href="result.url" :download="result.name">⤓ {{ result.name }}</a>
+    </div>
+    <div v-if="busy" class="bar"><div :style="{ width: progress * 100 + '%' }"></div></div>
+    <p v-if="message" class="msg mono">{{ message }}</p>
+    <p v-if="error" class="warn">{{ error }}</p>
+    <p v-if="duration > 7200 && valid" class="hint">Long renders take a while and hold the file in memory. Keep this tab open.</p>
+  </section>
+</template>
+
+<style scoped>
+.dur {
+  display: flex;
+  gap: 0.5rem;
+}
+.dur label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  color: var(--mute);
+}
+input[type='number'],
+select {
+  background: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.4em 0.6em;
+  width: 4.2em;
+  font-size: 1.05rem;
+}
+select {
+  width: auto;
+  font-size: 0.9rem;
+}
+.seed input {
+  width: 9em;
+  font-size: 0.9rem;
+}
+.seed {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+.presets .on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.row2 {
+  display: flex;
+  gap: 1.2rem;
+  flex-wrap: wrap;
+}
+.tracks ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 210px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.tracks li {
+  display: grid;
+  grid-template-columns: 4.6em 1fr auto;
+  gap: 0.6rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.86rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.tracks li:last-child {
+  border-bottom: 0;
+}
+.tracks .t {
+  color: var(--mute);
+}
+.tracks .title {
+  font-family: var(--serif);
+  font-style: italic;
+}
+.tracks .meta {
+  color: var(--mute);
+  font-size: 0.78rem;
+}
+.copy {
+  margin-left: 0.5rem;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.go {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 1.1rem;
+}
+.go a {
+  text-decoration: none;
+  color: var(--paper);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar {
+  margin-top: 0.8rem;
+  height: 6px;
+  border-radius: 6px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bar div {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--amber-2));
+  transition: width 0.3s;
+}
+.msg {
+  font-size: 0.78rem;
+  color: var(--paper-dim);
+  margin: 0.5rem 0 0;
+}
+.warn {
+  color: var(--rose);
+  font-size: 0.85rem;
+}
+</style>

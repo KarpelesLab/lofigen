@@ -1,7 +1,7 @@
 // Renders one SongPlan to an AudioBuffer with an OfflineAudioContext.
 import { compose, type DrumKind, type NoteEv, type Score } from './composer'
 import { Instruments, type InstId } from './instruments'
-import { crushCurve, getIR, tanhCurve } from './samples'
+import { crushCurve, getIR, getKit, tanhCurve } from './samples'
 import type { SongPlan } from './types'
 
 const DRUM_GAIN: Record<DrumKind, number> = {
@@ -22,13 +22,34 @@ export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw
   const total = plan.musicLen + plan.tail
   const length = Math.ceil(total * sampleRate)
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate })
-  buildGraph(ctx, plan, score)
+  const { jobs, ins } = buildGraph(ctx, plan, score)
+  // Create note nodes just in time: Chrome keeps pulling every connected node on
+  // each render quantum, so building the whole song up-front is quadratic.
+  const W = 2
+  const buckets: (() => void)[][] = []
+  for (const j of jobs) (buckets[Math.max(0, Math.floor(j.t / W))] ??= []).push(j.run)
+  const runBucket = (k: number) => buckets[k]?.forEach((f) => f())
+  runBucket(0)
+  runBucket(1)
+  for (let k = 1; k * W < total - 0.05 && k + 1 < buckets.length; k++) {
+    ctx.suspend(k * W).then(() => {
+      ins.reap(k * W)
+      runBucket(k + 1)
+      ctx.resume()
+    })
+  }
   const buffer = await ctx.startRendering()
   if (!opts.raw) postProcess(buffer, plan, score)
   return { plan, buffer }
 }
 
-function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
+interface Job {
+  t: number
+  run: () => void
+}
+
+function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs: Job[]; ins: Instruments } {
+  const jobs: Job[] = []
   const ins = new Instruments(ctx)
   const g = (v = 1) => {
     const n = ctx.createGain()
@@ -51,6 +72,7 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
   const songLp = ctx.createBiquadFilter()
   songLp.type = 'lowpass'
   songLp.Q.value = 0.9
+  songLp.frequency.automationRate = 'k-rate'
   for (const a of sc.filter) {
     if (a.ramp) songLp.frequency.exponentialRampToValueAtTime(a.v, a.t)
     else songLp.frequency.setValueAtTime(a.v, a.t)
@@ -94,14 +116,33 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
   const eret = g(0.28)
   elp.connect(eret).connect(mix)
 
-  // sidechain ducking from the kick
+  // sidechain ducking from the kick, as an envelope buffer driving the gain
+  // (thousands of automation events on one AudioParam are very slow)
   const duck = g(1)
   const amt = 0.5 * plan.pump
-  if (amt > 0.01) {
-    for (const k of [...sc.kicks].sort((a, b) => a - b)) {
-      duck.gain.setTargetAtTime(1 - amt, k, 0.004)
-      duck.gain.setTargetAtTime(1, k + 0.045, 0.1)
+  if (amt > 0.01 && sc.kicks.length) {
+    duck.gain.value = 0
+    const sr = ctx.sampleRate
+    const env = ctx.createBuffer(1, ctx.length, sr)
+    const d = env.getChannelData(0)
+    d.fill(1)
+    const kicks = [...sc.kicks].sort((a, b) => a - b)
+    const atk = 0.004 * sr
+    const hold = 0.045 * sr
+    const rel = 0.1 * sr
+    for (const k of kicks) {
+      const s0 = Math.floor(k * sr)
+      const n = Math.min(d.length - s0, Math.floor(hold + rel * 5))
+      for (let i = 0; i < n; i++) {
+        const dip = i < hold ? 1 - Math.exp(-i / atk) : Math.exp(-(i - hold) / rel)
+        const v = 1 - amt * dip
+        if (v < d[s0 + i]) d[s0 + i] = v
+      }
     }
+    const es = ctx.createBufferSource()
+    es.buffer = env
+    es.connect(duck.gain)
+    es.start(0)
   }
   duck.connect(mix)
 
@@ -139,7 +180,10 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
   const keysGain = { rhodes: 1.05, wurli: 0.95, piano: 1.2, guitar: 1.1, vibes: 1.0, musicbox: 0.85, synthkeys: 1.6 }[plan.keys]
   const keys = part(keysGain, keysDest, 0.35)
   const play = (inst: InstId, evs: NoteEv[], dest: (p?: number) => AudioNode) => {
-    for (const e of evs) ins.play(inst, e, dest(e.pan))
+    for (const e of evs) {
+      const d = dest(e.pan)
+      jobs.push({ t: e.t, run: () => ins.play(inst, e, d) })
+    }
   }
   play(plan.keys, sc.keys, keys)
 
@@ -178,7 +222,6 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
   }
 
   if (sc.drums.length) {
-    ins.setKit(plan.kit)
     const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 0.95, '808': 0.5 }[plan.kit])
     if (plan.kit === 'dusty' || plan.kit === 'tight') {
       const sh = ctx.createWaveShaper()
@@ -189,19 +232,14 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score) {
       drumBus.connect(sh).connect(lp).connect(mix)
     } else drumBus.connect(mix)
     drumBus.connect(g(0.12)).connect(room)
-    const slots = new Map<number, AudioNode>()
-    const slot = (p: number) => {
-      if (!p) return drumBus
-      let s = slots.get(p)
-      if (!s) {
-        s = panner(p)
-        s.connect(drumBus)
-        slots.set(p, s)
-      }
-      return s
-    }
-    for (const e of sc.drums) ins.drum({ ...e, v: e.v * DRUM_GAIN[e.kind] }, slot(DRUM_PAN[e.kind] ?? 0))
+    // one-shots are cheap to mix in JS and very expensive as thousands of nodes
+    const src = ctx.createBufferSource()
+    src.buffer = mixDrums(ctx, plan, sc)
+    src.connect(drumBus)
+    src.start(0)
   }
+  jobs.sort((a, b) => a.t - b.t)
+  return { jobs, ins }
 }
 
 function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
@@ -238,4 +276,35 @@ function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
   // fade the very end of the tail to zero
   const fl = Math.floor(0.3 * sr)
   for (const ch of chans) for (let i = 0; i < fl; i++) ch[ch.length - 1 - i] *= i / fl
+}
+
+function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuffer {
+  const sr = ctx.sampleRate
+  const kit = getKit(plan.kit, sr)
+  const buf = ctx.createBuffer(2, ctx.length, sr)
+  const L = buf.getChannelData(0)
+  const R = buf.getChannelData(1)
+  const rr: Partial<Record<DrumKind, number>> = {}
+  for (const e of sc.drums) {
+    const set = kit[e.kind]
+    const i = (rr[e.kind] = (rr[e.kind] ?? 0) + 1)
+    const smp = set[i % set.length]
+    const rate = 1 + (((i * 7919) % 13) - 6) * 0.003
+    const p = DRUM_PAN[e.kind] ?? 0
+    const gain = e.v * DRUM_GAIN[e.kind]
+    const gl = gain * Math.cos(((p + 1) * Math.PI) / 4) * Math.SQRT2
+    const gr = gain * Math.sin(((p + 1) * Math.PI) / 4) * Math.SQRT2
+    const start = e.t * sr
+    const s0 = Math.ceil(start)
+    const n = Math.floor((smp.length - 1) / rate)
+    for (let k = 0; k < n && s0 + k < L.length; k++) {
+      const pos = (s0 + k - start) * rate
+      const j = Math.floor(pos)
+      const fr = pos - j
+      const v = smp[j] * (1 - fr) + smp[j + 1] * fr
+      L[s0 + k] += v * gl
+      R[s0 + k] += v * gr
+    }
+  }
+  return buf
 }

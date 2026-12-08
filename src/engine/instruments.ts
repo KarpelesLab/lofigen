@@ -1,9 +1,9 @@
 // Synth voices built from native Web Audio nodes. Works on any BaseAudioContext
 // (we use OfflineAudioContext for rendering songs).
-import type { DrumEv, NoteEv } from './composer'
-import { getKit, ksPluck, type Kit } from './samples'
+import type { NoteEv } from './composer'
+import { ksPluck } from './samples'
 import { mtof } from './theory'
-import type { BassInst, KeysInst, KitId, LeadInst, PadInst } from './types'
+import type { BassInst, KeysInst, LeadInst, PadInst } from './types'
 
 export type InstId = KeysInst | LeadInst | BassInst | `pad:${PadInst}`
 
@@ -18,9 +18,9 @@ const HARM: Record<string, number[]> = {
 export class Instruments {
   private waves = new Map<string, PeriodicWave>()
   private bufs = new Map<string, AudioBuffer>()
-  private rr = new Map<string, number>()
   private glide = new Map<string, number>()
-  private kit: Kit | null = null
+  private live: { end: number; node: AudioNode }[] = []
+  private curEnd = 0
   private noiseBuf: AudioBuffer
   readonly ctx: BaseAudioContext
   private readonly sr: number
@@ -70,6 +70,7 @@ export class Instruments {
     if (detune) o.detune.value = detune
     o.start(t)
     o.stop(stop)
+    if (stop > this.curEnd) this.curEnd = stop
     return o
   }
 
@@ -94,6 +95,9 @@ export class Instruments {
     b.type = type
     b.frequency.value = Math.min(f, this.sr * 0.45)
     b.Q.value = q
+    // per-quantum coefficient updates: per-sample biquad automation is very expensive
+    b.frequency.automationRate = 'k-rate'
+    b.Q.automationRate = 'k-rate'
     return b
   }
 
@@ -117,8 +121,26 @@ export class Instruments {
     return end
   }
 
-  // ------------------------------------------------------------ voices
+  /** Disconnect voices that have finished so the renderer stops pulling them. */
+  reap(now: number) {
+    const keep: typeof this.live = []
+    for (const l of this.live) {
+      if (l.end < now) l.node.disconnect()
+      else keep.push(l)
+    }
+    this.live = keep
+  }
+
   play(inst: InstId, ev: NoteEv, out: AudioNode) {
+    const no = this.gain(1)
+    no.connect(out)
+    this.curEnd = ev.t + ev.d + 0.5
+    this.voice(inst, ev, no)
+    this.live.push({ end: this.curEnd + 0.05, node: no })
+  }
+
+  // ------------------------------------------------------------ voices
+  private voice(inst: InstId, ev: NoteEv, out: AudioNode) {
     const { t, d, v } = ev
     const m = ev.m
     const f = mtof(m)
@@ -173,6 +195,7 @@ export class Instruments {
         src.connect(amp).connect(out)
         src.start(t)
         src.stop(Math.min(off + 0.5, t + src.buffer.duration))
+        this.curEnd = Math.max(this.curEnd, off + 0.5)
         break
       }
       case 'vibes':
@@ -291,23 +314,5 @@ export class Instruments {
       case 'none':
         break
     }
-  }
-
-  // ------------------------------------------------------------ drums
-  setKit(id: KitId) {
-    this.kit = getKit(id, this.sr)
-  }
-
-  drum(ev: DrumEv, out: AudioNode) {
-    if (!this.kit) return
-    const set = this.kit[ev.kind]
-    const i = (this.rr.get(ev.kind) ?? 0) + 1
-    this.rr.set(ev.kind, i)
-    const src = this.ctx.createBufferSource()
-    src.buffer = this.buf(`${ev.kind}${i % set.length}`, set[i % set.length])
-    src.playbackRate.value = 1 + (((i * 7919) % 13) - 6) * 0.003
-    const g = this.gain(ev.v)
-    src.connect(g).connect(out)
-    src.start(ev.t)
   }
 }

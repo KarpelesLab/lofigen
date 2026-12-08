@@ -1,1 +1,601 @@
-<template><div>lofigen</div></template>
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRaw, watch } from 'vue'
+import ExportPanel from './components/ExportPanel.vue'
+import Slider from './components/Slider.vue'
+import Timeline from './components/Timeline.vue'
+import Visualizer from './components/Visualizer.vue'
+import { exportPlanned, fmt } from './engine/exporter'
+import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
+import { STYLES } from './engine/styles'
+import { NOTE_NAMES } from './engine/theory'
+import type { Layers, SongPlan, StyleId } from './engine/types'
+import { randomSeed, resetDefaults, shareLink, state } from './store'
+
+const clone = <T,>(x: T): T => structuredClone(toRaw(x))
+const player = new LivePlayer(clone(state.gen), clone(state.fx), state.seed)
+
+const ui = reactive({
+  state: 'stopped' as PlayerState,
+  error: null as string | null,
+  upNext: null as SongPlan | null,
+  history: [] as SongPlan[],
+})
+const np = shallowRef<NowPlaying | null>(null)
+const analyser = shallowRef<AnalyserNode | null>(null)
+
+function refresh() {
+  ui.state = player.state
+  ui.error = player.error
+  np.value = player.nowPlaying()
+  ui.upNext = player.upNext()
+  ui.history = player.history.filter((p) => p !== ui.upNext).reverse()
+  analyser.value = player.analyser
+}
+player.onChange = refresh
+let tick = 0
+
+const plan = computed(() => np.value?.plan ?? null)
+const hue = computed(() => plan.value?.hue ?? 28)
+watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
+
+// media session (lock screen / hardware keys)
+watch(plan, (p) => {
+  if (!p || !('mediaSession' in navigator)) return
+  navigator.mediaSession.metadata = new MediaMetadata({ title: p.title, artist: 'lofigen', album: p.styleName })
+  document.title = `${p.title} · lofigen`
+})
+
+async function toggle() {
+  if (ui.state === 'playing') await player.pause()
+  else await player.play()
+  refresh()
+}
+
+watch(
+  () => state.fx,
+  (fx) => player.setFx(clone(fx)),
+  { deep: true },
+)
+let genTimer = 0
+const pendingGen = ref(false)
+watch(
+  () => state.gen,
+  () => {
+    clearTimeout(genTimer)
+    pendingGen.value = true
+    genTimer = window.setTimeout(() => {
+      player.setGen(clone(state.gen))
+      pendingGen.value = false
+      refresh()
+    }, 700)
+  },
+  { deep: true },
+)
+
+function toggleStyle(id: StyleId) {
+  const on = state.gen.styles.includes(id)
+  if (on && state.gen.styles.length === 1) return
+  state.gen.styles = on ? state.gen.styles.filter((s) => s !== id) : [...state.gen.styles, id]
+}
+function soloStyle(id: StyleId) {
+  state.gen.styles = [id]
+}
+
+const LAYERS: [keyof Layers, string][] = [
+  ['drums', 'Drums'],
+  ['bass', 'Bass'],
+  ['keys', 'Chords'],
+  ['lead', 'Melody'],
+  ['pad', 'Pads'],
+  ['extras', 'Sparkles'],
+]
+
+const AMB = [
+  ['vinyl', 'Vinyl crackle'],
+  ['rain', 'Rain'],
+  ['fire', 'Fireplace'],
+  ['waves', 'Ocean waves'],
+] as const
+
+const pct = (v: number) => `${Math.round(v * 100)}%`
+const tempoFmt = (v: number) => (Math.abs(v) < 0.08 ? 'style default' : v < 0 ? `slower ${Math.round(-v * 100)}%` : `faster ${Math.round(v * 100)}%`)
+const swingFmt = (v: number) => (v < 0.1 ? 'straight' : Math.abs(v - 0.5) < 0.06 ? 'style default' : v < 0.5 ? 'light' : 'heavy')
+const lenFmt = (v: number) => fmt(v)
+
+const keyLabel = (p: SongPlan) => `${NOTE_NAMES[p.key]} ${p.mode}`
+const INST: Record<string, string> = {
+  rhodes: 'Rhodes', wurli: 'Wurlitzer', piano: 'Felt piano', guitar: 'Nylon guitar', vibes: 'Vibraphone', musicbox: 'Music box',
+  synthkeys: 'Poly synth', flute: 'Flute', bell: 'Bells', softsaw: 'Soft lead', whistle: 'Whistle', round: 'Round bass',
+  upright: 'Upright bass', '808': '808', synth: 'Synth bass',
+}
+const instruments = (p: SongPlan) => [INST[p.keys], p.lead !== 'none' ? INST[p.lead] : null, INST[p.bass]].filter(Boolean).join(' · ')
+
+// share
+const shared = ref(false)
+async function share() {
+  await navigator.clipboard.writeText(shareLink(player.seed))
+  shared.value = true
+  setTimeout(() => (shared.value = false), 1800)
+}
+function newSeed() {
+  state.seed = randomSeed()
+  player.reseed(state.seed)
+  refresh()
+}
+
+// per-song download from history
+const songDl = reactive<Record<number, number | 'done'>>({})
+async function downloadSong(p: SongPlan) {
+  if (typeof songDl[p.index] === 'number') return
+  songDl[p.index] = 0
+  try {
+    const blob = await exportPlanned([p], [0], p.musicLen + p.tail, {
+      fx: clone(state.fx),
+      sampleRate: 44100,
+      onProgress: (pr) => (songDl[p.index] = pr.frac),
+    })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${p.title.replace(/[^\w\- ,()]+/g, '')}.wav`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+    songDl[p.index] = 'done'
+  } catch (e) {
+    console.error(e)
+    delete songDl[p.index]
+  }
+}
+
+function onKey(e: KeyboardEvent) {
+  const t = e.target as HTMLElement
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return
+  if (e.code === 'Space') {
+    e.preventDefault()
+    toggle()
+  } else if (e.key === 'n' || e.key === 'ArrowRight') player.skip()
+}
+
+onMounted(() => {
+  tick = window.setInterval(refresh, 250)
+  window.addEventListener('keydown', onKey)
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.setActionHandler('play', () => player.play())
+    navigator.mediaSession.setActionHandler('pause', () => player.pause())
+    navigator.mediaSession.setActionHandler('nexttrack', () => player.skip())
+  }
+})
+onBeforeUnmount(() => {
+  clearInterval(tick)
+  window.removeEventListener('keydown', onKey)
+})
+</script>
+
+<template>
+  <header class="top">
+    <div class="brand">
+      <span class="logo">lofigen</span>
+      <span class="tag">beats to study, sleep &amp; solder to. Generated in your browser, never the same twice.</span>
+    </div>
+    <nav>
+      <button class="btn small ghost" @click="share">{{ shared ? 'link copied ✓' : 'share this vibe' }}</button>
+      <a class="btn small ghost" href="https://github.com/KarpelesLab/lofigen" target="_blank" rel="noopener">source</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="deck panel">
+      <div class="viz-wrap" @click="toggle">
+        <Visualizer :analyser="analyser" :hue="hue" :playing="ui.state === 'playing'" />
+      </div>
+      <div class="info">
+        <template v-if="plan && np">
+          <div class="now">now playing</div>
+          <h1 class="title">{{ plan.title }}</h1>
+          <div class="chips">
+            <span class="chip accent">{{ plan.styleName }}</span>
+            <span class="chip">{{ keyLabel(plan) }}</span>
+            <span class="chip mono">{{ plan.bpm.toFixed(0) }} bpm</span>
+            <span class="chip">{{ instruments(plan) }}</span>
+          </div>
+          <Timeline :plan="plan" :elapsed="np.elapsed" />
+          <div class="times mono">
+            <span>{{ fmt(np.elapsed) }}</span>
+            <span>{{ np.section ? ({ A: 'verse', B: 'hook' } as Record<string, string>)[np.section.type] ?? np.section.type : '' }}</span>
+            <span>{{ fmt(plan.musicLen) }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="now">{{ ui.state === 'loading' ? 'warming up the tape…' : 'press play' }}</div>
+          <h1 class="title idle">{{ ui.state === 'loading' ? 'composing your first song' : 'an endless lofi radio' }}</h1>
+          <p class="sub">Every song is composed and synthesized on the fly: chords, melodies, drums, tape wobble and all. Tweak the vibe below while it plays.</p>
+        </template>
+
+        <div class="controls">
+          <button class="play" :class="{ on: ui.state === 'playing' }" :aria-label="ui.state === 'playing' ? 'Pause' : 'Play'" @click="toggle">
+            <svg v-if="ui.state === 'playing'" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+            <svg v-else-if="ui.state === 'loading'" viewBox="0 0 24 24" class="spin"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="30 60" /></svg>
+            <svg v-else viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+          </button>
+          <button class="btn" :disabled="ui.state === 'stopped'" title="Next song (N)" @click="player.skip()">next ⏭</button>
+          <button class="btn ghost" title="Restart the radio with a new seed" @click="newSeed">new seed</button>
+          <span class="seedlbl mono" title="Seed: share it to get the same songs">#{{ player.seed }}</span>
+        </div>
+        <p v-if="ui.upNext" class="next">up next · <em>{{ ui.upNext.title }}</em> <span>({{ ui.upNext.styleName }})</span></p>
+        <p v-else-if="ui.state === 'playing'" class="next">composing the next song…</p>
+        <p v-if="pendingGen" class="next">applying your changes to the next song…</p>
+        <p v-if="ui.error" class="err">{{ ui.error }}</p>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="panel">
+        <h2>Vibe</h2>
+        <p class="hint">Shapes the songs being composed. Changes apply from the next song.</p>
+        <div class="label">Styles <span class="dim">· click to toggle, double-click to solo</span></div>
+        <div class="styles">
+          <button
+            v-for="s in STYLES"
+            :key="s.id"
+            class="style"
+            :class="{ on: state.gen.styles.includes(s.id) }"
+            :style="{ '--h': s.hue }"
+            :title="s.blurb"
+            @click="toggleStyle(s.id)"
+            @dblclick="soloStyle(s.id)"
+          >
+            <span class="dot"></span>
+            <span class="nm">{{ s.name }}</span>
+            <span class="bl">{{ s.blurb }}</span>
+          </button>
+        </div>
+        <div class="label">Feel</div>
+        <Slider v-model="state.gen.energy" label="Energy" :format="pct" hint="Drum density, ghost notes, hats" />
+        <Slider v-model="state.gen.complexity" label="Complexity" :format="pct" hint="Chord extensions, melody density, fills" />
+        <Slider v-model="state.gen.tempo" label="Tempo" :min="-1" :max="1" :format="tempoFmt" />
+        <Slider v-model="state.gen.swing" label="Swing" :format="swingFmt" />
+        <Slider v-model="state.gen.pump" label="Sidechain pump" :format="pct" />
+        <Slider v-model="state.gen.songLength" label="Song length" :min="45" :max="360" :step="5" :format="lenFmt" />
+        <div class="label">Layers</div>
+        <div class="layers">
+          <button v-for="[k, l] in LAYERS" :key="k" class="btn small" :class="{ lay: true, on: state.gen.layers[k] }" @click="state.gen.layers[k] = !state.gen.layers[k]">{{ l }}</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Effects</h2>
+        <p class="hint">The master chain. Changes are live.</p>
+        <div class="label">Tape &amp; tone</div>
+        <Slider v-model="state.fx.muffle" label="Muffle (low-pass)" :format="pct" />
+        <Slider v-model="state.fx.wobble" label="Tape wow &amp; flutter" :format="pct" />
+        <Slider v-model="state.fx.saturation" label="Tape saturation" :format="pct" />
+        <Slider v-model="state.fx.crush" label="Bit crusher" :format="pct" />
+        <div class="label">Space</div>
+        <Slider v-model="state.fx.space" label="Reverb" :format="pct" />
+        <Slider v-model="state.fx.echo" label="Echo" :format="pct" />
+        <Slider v-model="state.fx.width" label="Stereo width" :format="(v) => (v < 0.02 ? 'mono' : pct(v * 2))" />
+        <div class="label">Ambience</div>
+        <Slider v-for="[k, l] in AMB" :key="k" v-model="state.fx[k]" :label="l" :format="pct" />
+        <div class="label">Output</div>
+        <Slider v-model="state.fx.volume" label="Volume" :format="pct" />
+        <button class="btn small ghost reset" @click="resetDefaults">reset all to defaults</button>
+      </section>
+
+      <div class="col">
+        <ExportPanel :live-seed="player.seed" />
+        <section v-if="ui.history.length" class="panel history">
+          <h2>Played</h2>
+          <p class="hint">Liked one? Grab it as a WAV.</p>
+          <ul>
+            <li v-for="p in ui.history" :key="p.seed">
+              <span class="dot" :style="{ background: `hsl(${p.hue} 80% 65%)` }"></span>
+              <span class="ht">{{ p.title }}</span>
+              <span class="hm">{{ p.styleName }} · {{ fmt(p.musicLen) }}</span>
+              <button class="btn small ghost" :disabled="typeof songDl[p.index] === 'number'" @click="downloadSong(p)">
+                {{ typeof songDl[p.index] === 'number' ? Math.round((songDl[p.index] as number) * 100) + '%' : songDl[p.index] === 'done' ? '✓ wav' : '⤓ wav' }}
+              </button>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <span>Synthesized with the Web Audio API · no samples, no servers.</span>
+    <span class="mono">space = play/pause · n = next</span>
+  </footer>
+</template>
+
+<style scoped>
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 1.4rem 1.5rem 0.6rem;
+}
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.logo {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 2rem;
+  letter-spacing: -0.01em;
+  color: var(--accent);
+  transition: color 1.5s;
+}
+.tag {
+  color: var(--mute);
+  font-size: 0.9rem;
+}
+nav {
+  display: flex;
+  gap: 0.4rem;
+}
+nav a {
+  text-decoration: none;
+  color: var(--paper);
+}
+main {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0.6rem 1.5rem 2rem;
+}
+.deck {
+  display: grid;
+  grid-template-columns: minmax(260px, 420px) 1fr;
+  gap: 2rem;
+  align-items: center;
+  padding: 1.5rem 2rem;
+}
+.viz-wrap {
+  aspect-ratio: 1;
+  cursor: pointer;
+  max-height: 420px;
+}
+.now {
+  font-size: 0.72rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.title {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 500;
+  font-size: clamp(2rem, 4.5vw, 3.6rem);
+  line-height: 1.05;
+  margin: 0.2rem 0 0.8rem;
+  letter-spacing: -0.015em;
+}
+.title.idle {
+  color: var(--paper-dim);
+}
+.sub {
+  color: var(--paper-dim);
+  max-width: 46ch;
+  margin: 0 0 1rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.chip.accent {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--mute);
+  font-size: 0.8rem;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 1.2rem;
+  flex-wrap: wrap;
+}
+.play {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--accent);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 0 var(--accent);
+  transition: box-shadow 0.3s, transform 0.1s, background 1.5s;
+}
+.play:hover {
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+.play:active {
+  transform: scale(0.96);
+}
+.play svg {
+  width: 28px;
+  height: 28px;
+  fill: currentColor;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.seedlbl {
+  color: var(--mute);
+  font-size: 0.8rem;
+}
+.next {
+  color: var(--mute);
+  font-size: 0.88rem;
+  margin: 0.8rem 0 0;
+}
+.next em {
+  font-family: var(--serif);
+  color: var(--paper-dim);
+}
+.err {
+  color: var(--rose);
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.15fr;
+  gap: 1rem;
+  margin-top: 1rem;
+  align-items: start;
+}
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.dim {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.styles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+}
+.style {
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--ink);
+  border-radius: 12px;
+  padding: 0.5rem 0.65rem;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 0.5rem;
+  opacity: 0.55;
+  transition: opacity 0.15s, border-color 0.15s, background 0.15s;
+  user-select: none;
+}
+.style .dot {
+  grid-row: span 2;
+  width: 10px;
+  height: 10px;
+  margin-top: 0.35rem;
+  border-radius: 50%;
+  background: hsl(var(--h) 80% 65%);
+}
+.style .nm {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.style .bl {
+  font-size: 0.74rem;
+  color: var(--mute);
+}
+.style.on {
+  opacity: 1;
+  border-color: hsl(var(--h) 70% 60% / 0.7);
+  background: hsl(var(--h) 60% 50% / 0.08);
+}
+.layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.lay {
+  opacity: 0.5;
+}
+.lay.on {
+  opacity: 1;
+  border-color: var(--accent);
+}
+.reset {
+  margin-top: 0.6rem;
+}
+.history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+}
+.history li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto auto;
+  column-gap: 0.6rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.history .dot {
+  grid-row: span 2;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.history .ht {
+  font-family: var(--serif);
+  font-style: italic;
+}
+.history .hm {
+  grid-column: 2;
+  font-size: 0.76rem;
+  color: var(--mute);
+}
+.history button {
+  grid-row: 1 / span 2;
+  grid-column: 3;
+}
+footer {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0 1.5rem 2rem;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: var(--mute);
+  font-size: 0.8rem;
+}
+@media (max-width: 1100px) {
+  .grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .col {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 760px) {
+  .deck {
+    grid-template-columns: 1fr;
+    padding: 1.2rem;
+    gap: 0.5rem;
+  }
+  .viz-wrap {
+    max-height: 300px;
+    margin: 0 auto;
+    width: 100%;
+    max-width: 300px;
+  }
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .col {
+    grid-column: auto;
+  }
+  .styles {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

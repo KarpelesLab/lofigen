@@ -434,8 +434,8 @@ export function getIR(kind: 'room' | 'hall', sr: number): [Buf, Buf] {
   const hit = irCache.get(ck)
   if (hit) return hit
   const rng = new Rng(kind === 'room' ? 101 : 202)
-  const sec = kind === 'room' ? 1.6 : 3.4
-  const decay = kind === 'room' ? 0.38 : 0.85
+  const sec = kind === 'room' ? 0.9 : 2.2
+  const decay = kind === 'room' ? 0.3 : 0.6
   const n = Math.floor(sec * sr)
   const pre = Math.floor((kind === 'room' ? 0.012 : 0.025) * sr)
   const mk = () => {
