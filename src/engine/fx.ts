@@ -3,7 +3,7 @@
 // in chunks). All modulation sources are phase-addressable buffers so chunked
 // offline renders line up seamlessly.
 import { crushCurve, getIR, tanhCurve } from './samples'
-import { AMB_LEN, getAmbience, type AmbienceId } from './ambience'
+import { getAmbience, type AmbienceId } from './ambience'
 import type { FxSettings } from './types'
 
 const AMBIENCES: AmbienceId[] = ['vinyl', 'rain', 'fire', 'waves']
@@ -54,6 +54,8 @@ export class Master {
   private wSame: GainNode[]
   private wCross: GainNode[]
   private amb: Record<AmbienceId, GainNode>
+  private ambOn = new Set<AmbienceId>()
+  private ambOffset = 0
   private vol: GainNode
   private fx: FxSettings
   private lastBits = -1
@@ -179,19 +181,12 @@ export class Master {
     const sum = g()
     merge.connect(sum)
 
-    // ambience beds
+    // ambience beds (the loops are generated and started on first use)
+    this.ambOffset = offset
     this.amb = {} as Record<AmbienceId, GainNode>
     for (const id of AMBIENCES) {
-      const [L, R] = getAmbience(id, ctx.sampleRate)
-      const b = ctx.createBuffer(2, L.length, ctx.sampleRate)
-      b.getChannelData(0).set(L)
-      b.getChannelData(1).set(R)
-      const s = ctx.createBufferSource()
-      s.buffer = b
-      s.loop = true
-      s.start(0, (offset + AMBIENCES.indexOf(id) * 5.3) % AMB_LEN)
       this.amb[id] = g(0)
-      s.connect(this.amb[id]).connect(sum)
+      this.amb[id].connect(sum)
     }
 
     // glue + safety
@@ -224,6 +219,23 @@ export class Master {
   set(fx: FxSettings) {
     this.fx = { ...fx }
     this.apply(false)
+  }
+
+  /** start an ambience loop, phase-locked to the master offset so chunked renders line up */
+  private startAmbience(id: AmbienceId) {
+    if (this.ambOn.has(id)) return
+    this.ambOn.add(id)
+    const ctx = this.ctx
+    const [L, R] = getAmbience(id, ctx.sampleRate)
+    const b = ctx.createBuffer(2, L.length, ctx.sampleRate)
+    b.getChannelData(0).set(L)
+    b.getChannelData(1).set(R)
+    const s = ctx.createBufferSource()
+    s.buffer = b
+    s.loop = true
+    const t = ctx.currentTime
+    s.start(t, (this.ambOffset + t + AMBIENCES.indexOf(id) * 5.3) % b.duration)
+    s.connect(this.amb[id])
   }
 
   private param(p: AudioParam, v: number, now: boolean, tau = 0.05) {
@@ -269,7 +281,11 @@ export class Master {
     this.param(this.wCross[0].gain, (1 - w) / 2, now)
     this.param(this.wCross[1].gain, (1 - w) / 2, now)
 
-    for (const id of AMBIENCES) this.param(this.amb[id].gain, id === 'vinyl' ? 1.6 * f.vinyl : 1.4 * f[id] * f[id], now, 0.2)
+    for (const id of AMBIENCES) {
+      const v = id === 'vinyl' ? 1.6 * f.vinyl : 1.4 * f[id] * f[id]
+      if (v > 0) this.startAmbience(id)
+      this.param(this.amb[id].gain, v, now, 0.2)
+    }
     this.param(this.vol.gain, 1.15 * f.volume, now)
   }
 }
