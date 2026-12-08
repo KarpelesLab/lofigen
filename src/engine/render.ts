@@ -8,18 +8,19 @@ import { STYLE_MAP } from './styles'
 
 const DRUM_GAIN: Record<DrumKind, number> = {
   kick: 1, snare: 0.72, rim: 0.45, hat: 0.3, ohat: 0.26, shaker: 0.14, ride: 0.26, brush: 0.35, perc: 0.45,
-  crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18, bell: 0.3,
+  crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18, bell: 0.2,
 }
 const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1, crash: -0.35, clap: 0.05, bell: 0.45 }
 
 /** instruments that go through a distortion + cabinet stage on their bus */
 const DRIVE: Partial<Record<string, [drive: number, cab: number]>> = {
   distguitar: [7, 4200], distlead: [9, 4500], reese: [2.2, 2500], acid: [2, 6000], organ: [1.6, 7000], clav: [1.4, 8000], logdrum: [2.4, 3200],
+  mutegtr: [2.2, 3600],
 }
 
 const KEYS_GAIN: Record<string, number> = {
   rhodes: 1.05, wurli: 0.95, piano: 1.2, guitar: 1.1, vibes: 1.0, musicbox: 0.85, synthkeys: 1.3, distguitar: 0.3, organ: 1.3,
-  clav: 1.0, stab: 1.7, pluck: 1.5, chip: 1.3, harp: 1.0, marimba: 1.1, epiano: 1.1, cleangtr: 1.5, koto: 1.0, mutegtr: 1.5, horns: 1.0,
+  clav: 1.0, stab: 1.7, pluck: 1.5, chip: 1.3, harp: 1.0, marimba: 1.1, epiano: 1.1, cleangtr: 1.5, koto: 1.0, mutegtr: 1.15, horns: 1.7,
 }
 
 export interface RenderedSong {
@@ -370,7 +371,7 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score, stems: 
   }
 
   if (sc.drums.length) {
-    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 1.2, '808': 0.5, rock: 0.42, '909': 0.28, break: 0.42, chip: 0.4, linn: 0.55, wood: 0.5, deep: 0.45, afro: 0.45 }[plan.kit])
+    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 1.2, '808': 0.5, rock: 0.42, '909': 0.28, break: 0.42, chip: 0.4, linn: 0.55, wood: 0.5, deep: 0.45, afro: 0.62 }[plan.kit])
     if (plan.kit === 'dusty' || plan.kit === 'tight') {
       const sh = ctx.createWaveShaper()
       sh.curve = tanhCurve(plan.kit === 'dusty' ? 1.6 : 1.3)

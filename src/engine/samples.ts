@@ -378,25 +378,27 @@ const ksCache = new Map<string, Buf>()
  * bright and long, no body; koto: silk string plucked with a pick (tsume), bright
  * attack that dulls quickly, resonant paulownia box.
  */
-export type PluckKind = 'nylon' | 'electric' | 'koto'
+export type PluckKind = 'nylon' | 'electric' | 'koto' | 'muted'
 
 export function ksPluck(midi: number, sr: number, kind: PluckKind = 'nylon'): Buf {
   const ck = kind === 'nylon' ? `${midi}@${sr}` : `${kind}${midi}@${sr}`
   const hit = ksCache.get(ck)
   if (hit) return hit
   const f = 440 * Math.pow(2, (midi - 69) / 12)
-  const rng = new Rng(midi * 977 + (kind === 'nylon' ? 0 : kind === 'electric' ? 1 : 2))
-  const n = Math.floor((kind === 'koto' ? 2.2 : 2.6) * sr)
+  const rng = new Rng(midi * 977 + (kind === 'nylon' ? 0 : kind === 'electric' ? 1 : kind === 'koto' ? 2 : 3))
+  const n = Math.floor((kind === 'muted' ? 0.6 : kind === 'koto' ? 2.2 : 2.6) * sr)
   const period = sr / f
   const N = Math.floor(period)
   const frac = period - N
   const line = new Float32Array(N + 2)
   // excitation: soft-plucked (low passed) noise, plucked ~1/5 along the string
-  const ex = filt(noise(rng, N + 2), 'lp', kind === 'nylon' ? Math.min(5000, f * 10) : kind === 'koto' ? Math.min(7000, f * 16) : Math.min(7000, f * 18), 0.6, sr)
-  const pick = Math.max(1, Math.floor(N / (kind === 'nylon' ? 5 : kind === 'electric' ? 9 : 7)))
+  // (muted: a dark pick attack on a string damped by the palm)
+  const exF = { nylon: Math.min(5000, f * 10), koto: Math.min(7000, f * 16), electric: Math.min(7000, f * 18), muted: Math.min(3000, f * 6) }[kind]
+  const ex = filt(noise(rng, N + 2), 'lp', exF, 0.6, sr)
+  const pick = Math.max(1, Math.floor(N / (kind === 'nylon' ? 5 : kind === 'koto' ? 7 : 9)))
   for (let i = 0; i < N + 2; i++) line[i] = ex[i] - (i >= pick ? ex[i - pick] : 0)
   const y = new Float32Array(n)
-  const damp = (midi < 55 ? 0.9985 : midi < 67 ? 0.997 : 0.995) + (kind === 'electric' ? 0.0012 : kind === 'koto' ? -0.0008 : 0)
+  const damp = (midi < 55 ? 0.9985 : midi < 67 ? 0.997 : 0.995) + (kind === 'electric' ? 0.0012 : kind === 'koto' ? -0.0008 : kind === 'muted' ? -0.014 : 0)
   let idx = 0
   let prev = 0
   for (let i = 0; i < n; i++) {

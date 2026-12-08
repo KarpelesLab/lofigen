@@ -737,15 +737,15 @@ export class Instruments {
       case 'mutegtr': {
         // single-coil played with the palm resting on the bridge: a dry, nasal
         // plucked string that is choked within a tenth of a second (longer notes ring a bit)
-        const buf = this.buf(`kse${m}`, ksPluck(m, this.sr, 'electric'))
+        const buf = this.buf(`ksm${m}`, ksPluck(m, this.sr, 'muted'))
         const src = ctx.createBufferSource()
         src.buffer = buf
         const amp = this.gain(0)
         const off = Math.max(t + d, t + 0.03)
         const choke = (d > 0.25 ? 0.16 : 0.05) * dk + 0.02
         amp.gain.setValueAtTime(0, t)
-        amp.gain.linearRampToValueAtTime(v * 1.2, t + 0.002)
-        amp.gain.setTargetAtTime(0, t + 0.004, choke)
+        amp.gain.linearRampToValueAtTime(v * 1.2, t + 0.006)
+        amp.gain.setTargetAtTime(0, t + 0.006, choke)
         amp.gain.setTargetAtTime(0, off, 0.02)
         const hp = this.filter('highpass', 220, 0.7)
         const mid = this.filter('peaking', 1100 + 500 * T.character, 1.4)

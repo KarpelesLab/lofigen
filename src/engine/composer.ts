@@ -264,7 +264,7 @@ export function compose(plan: SongPlan): Score {
       if (club && type === 'outro' && b.k >= b.sec.bars / 2 && !b.final) continue
       let comp = plan.comp
       if (type === 'intro' || type === 'break' || type === 'outro' || type === 'build')
-        comp = comp === 'arp' || comp === 'bossa' || comp === 'arp16' || (comp === 'offbeat' && !club) ? comp : 'sustain'
+        comp = comp === 'arp' || comp === 'bossa' || comp === 'arp16' || comp === 'afrobeat' || (comp === 'offbeat' && !club) ? comp : 'sustain'
       if (comp === 'arp16' && type === 'break') comp = 'sustain'
       const strumSpread = plan.keys === 'guitar' ? 0.022 : 0.011
       switch (comp) {
@@ -365,13 +365,14 @@ export function compose(plan: SongPlan): Score {
           break
         }
         default:
-          grooveKeys(comp, { plan, b, bars, sw, rng: rk, vel, chord: addChord, note: (e) => sc.keys.push(e) })
+          grooveKeys(comp, { plan, b, bars, sw, rng: rk, vel, chord: addChord, note: (e) => sc.keys.push(e), double: (e) => sc.keys2.push(e) })
       }
     }
   }
 
   // ------------------------------------------------------------ doubling instrument
-  if (layers.keys && plan.keys2) {
+  // (afrobeat writes its own organ / horn riff for the second instrument)
+  if (layers.keys && plan.keys2 && plan.comp !== 'afrobeat') {
     const bright = ['vibes', 'musicbox', 'pluck', 'marimba', 'harp', 'chip'].includes(plan.keys2)
     if (bright) {
       const tops = new Map<number, NoteEv>()
@@ -593,7 +594,7 @@ export function compose(plan: SongPlan): Score {
       const sparse = club && (t === 'intro' || t === 'outro')
       const bare = club && ((t === 'intro' && b.k < b.sec.bars / 2) || (t === 'outro' && b.k >= b.sec.bars / 2))
       // half-time bridge, except for feels that keep (or bring their own) bridge groove
-      const half = t === 'bridge' && !['jazz', 'bossa', 'onedrop', 'zen'].includes(plan.drums)
+      const half = t === 'bridge' && !['jazz', 'bossa', 'onedrop', 'zen', 'afrobeat'].includes(plan.drums)
       const fillBar = b.last && !bars[b.bi + 1]?.final && bars[b.bi + 1]?.sec.type !== 'build' && rd.chance(0.35 + 0.4 * plan.complexity)
       const dropout = b.last && !fillBar && rd.chance(0.25)
       const kicks = dense ? kicksB : kicksA
