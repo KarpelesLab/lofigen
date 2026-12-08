@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { exportPlanned, fmt } from '../engine/exporter'
+import { opusSupported } from '../engine/opus'
 import { planMix } from '../engine/planner'
 import { NOTE_NAMES } from '../engine/theory'
 import { effectiveFx, randomSeed, state } from '../store'
@@ -10,7 +11,14 @@ const props = defineProps<{ liveSeed: number }>()
 const h = ref(0)
 const m = ref(30)
 const s = ref(0)
-const sampleRate = ref(44100)
+type Fmt = 'wav44' | 'wav48' | 'opus'
+const format = ref<Fmt>((localStorage.getItem('lofigen.format') as Fmt) || 'wav44')
+const canOpus = ref(false)
+onMounted(async () => {
+  canOpus.value = await opusSupported()
+  if (!canOpus.value && format.value === 'opus') format.value = 'wav44'
+})
+const sampleRate = computed(() => (format.value === 'wav44' ? 44100 : 48000))
 const seed = ref(props.liveSeed)
 const busy = ref(false)
 const progress = ref(0)
@@ -22,7 +30,7 @@ let abort: AbortController | null = null
 
 const duration = computed(() => Math.max(0, h.value * 3600 + m.value * 60 + s.value))
 const valid = computed(() => duration.value >= 20 && duration.value <= 4 * 3600)
-const sizeMB = computed(() => (duration.value * sampleRate.value * 4) / 1e6)
+const sizeMB = computed(() => (format.value === 'opus' ? (duration.value * 160000) / 8 : duration.value * sampleRate.value * 4) / 1e6)
 
 const presets = [
   ['1 min', 60],
@@ -58,12 +66,14 @@ async function render() {
   busy.value = true
   progress.value = 0
   abort = new AbortController()
+  localStorage.setItem('lofigen.format', format.value)
   const t0 = performance.now()
   try {
     const { songs, starts } = mix.value
     const blob = await exportPlanned(songs, starts, duration.value, {
       fx: effectiveFx(seed.value),
       sampleRate: sampleRate.value,
+      format: format.value === 'opus' ? 'opus' : 'wav',
       signal: abort.signal,
       onProgress: (p) => {
         progress.value = p.frac
@@ -72,7 +82,7 @@ async function render() {
         message.value = p.message + eta
       },
     })
-    const name = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}.wav`
+    const name = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}.${format.value === 'opus' ? 'opus' : 'wav'}`
     result.value = { url: URL.createObjectURL(blob), name, size: blob.size }
     const a = document.createElement('a')
     a.href = result.value.url
@@ -98,7 +108,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
 <template>
   <section class="panel export">
     <h2>Take it home</h2>
-    <p class="hint">Render a mix to a WAV file. Songs are fitted so the last one ends exactly on time. The current vibe and effects are used.</p>
+    <p class="hint">Render a mix to a file. Songs are fitted so the last one ends exactly on time. The current vibe and effects are used.</p>
 
     <div class="label">Length</div>
     <div class="dur">
@@ -120,10 +130,11 @@ const keyName = (k: number) => NOTE_NAMES[k]
         </div>
       </div>
       <div>
-        <div class="label">Sample rate</div>
-        <select v-model.number="sampleRate" class="mono">
-          <option :value="44100">44.1 kHz</option>
-          <option :value="48000">48 kHz</option>
+        <div class="label">Format</div>
+        <select v-model="format" class="mono">
+          <option value="wav44">WAV · 44.1 kHz</option>
+          <option value="wav48">WAV · 48 kHz</option>
+          <option v-if="canOpus" value="opus">Opus · 160 kbps</option>
         </select>
       </div>
     </div>
@@ -135,7 +146,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
       </div>
       <ol>
         <li v-for="(p, i) in mix.songs" :key="i">
-          <span class="mono t">{{ fmt(mix.starts[i]) }}</span>
+          <span class="mono t">{{ fmt(mix.starts[i]) }}<span v-if="p.mixIn" class="mixin" title="beat-matched mix from the previous song">⇄</span></span>
           <span class="title">{{ p.title }}</span>
           <span class="meta">{{ p.styleName }} · {{ keyName(p.key) }} {{ p.mode }} · {{ Math.round(p.bpm) }}</span>
         </li>
@@ -144,7 +155,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
     <p v-else class="warn">Pick a length between 20 seconds and 4 hours.</p>
 
     <div class="go">
-      <button v-if="!busy" class="btn primary" :disabled="!valid" @click="render">Render WAV · {{ sizeMB < 1000 ? sizeMB.toFixed(0) + ' MB' : (sizeMB / 1000).toFixed(2) + ' GB' }}</button>
+      <button v-if="!busy" class="btn primary" :disabled="!valid" @click="render">Render {{ format === 'opus' ? 'Opus' : 'WAV' }} · {{ sizeMB < 1000 ? sizeMB.toFixed(0) + ' MB' : (sizeMB / 1000).toFixed(2) + ' GB' }}</button>
       <button v-else class="btn" @click="cancel">Cancel</button>
       <a v-if="result && !busy" class="btn ghost" :href="result.url" :download="result.name">⤓ {{ result.name }}</a>
     </div>
@@ -225,6 +236,10 @@ select {
 }
 .tracks .t {
   color: var(--mute);
+}
+.mixin {
+  color: var(--accent);
+  margin-left: 0.3em;
 }
 .tracks .title {
   font-family: var(--serif);

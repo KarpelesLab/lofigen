@@ -29,7 +29,18 @@ export async function exportMix(seed: number, gen: GenSettings, duration: number
   return { blob, songs, starts }
 }
 
-export async function exportPlanned(songs: SongPlan[], starts: number[], duration: number, o: ExportOptions): Promise<Blob> {
+export type ExportFormat = 'wav' | 'opus'
+
+export async function exportPlanned(
+  songs: SongPlan[],
+  starts: number[],
+  duration: number,
+  o: ExportOptions & { format?: ExportFormat },
+): Promise<Blob> {
+  if (o.format === 'opus') {
+    const { encodeOpus } = await import('./opus')
+    return encodeOpus((sink) => renderMastered(songs, starts, duration, { ...o, sampleRate: 48000 }, sink), duration, o.signal)
+  }
   const parts: BlobPart[] = []
   await streamPlanned(songs, starts, duration, o, (b) => {
     parts.push(b)
@@ -45,9 +56,20 @@ export async function streamPlanned(
   o: ExportOptions,
   write: (b: ArrayBuffer | Int16Array<ArrayBuffer>) => void | Promise<void>,
 ): Promise<void> {
+  await write(wavHeader(Math.round(duration * o.sampleRate), o.sampleRate))
+  await renderMastered(songs, starts, duration, o, (L, R) => write(toPcm16(L, R)))
+}
+
+/** Render the mix and hand out mastered float audio, chunk by chunk, in order. */
+export async function renderMastered(
+  songs: SongPlan[],
+  starts: number[],
+  duration: number,
+  o: ExportOptions,
+  sink: (L: Float32Array, R: Float32Array) => void | Promise<void>,
+): Promise<void> {
   const sr = o.sampleRate
   const N = Math.round(duration * sr)
-  await write(wavHeader(N, sr))
   const cache = new Map<number, AudioBuffer>()
   const startS = starts.map((s) => Math.round(s * sr))
   const check = () => {
@@ -118,7 +140,7 @@ export async function streamPlanned(
         oR[k - p0] *= gn
       }
     }
-    await write(toPcm16(oL, oR, c0 - p0, c1 - p0))
+    await sink(oL.subarray(c0 - p0, c1 - p0), oR.subarray(c0 - p0, c1 - p0))
   }
   o.onProgress?.({ frac: 1, message: 'Done' })
 }

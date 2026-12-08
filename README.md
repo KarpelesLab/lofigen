@@ -5,14 +5,16 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 **Live:** https://karpeleslab.github.io/lofigen/
 
 - **Play forever:** songs are composed and synthesized on the fly and scheduled gaplessly.
-- **Download as WAV:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time, and you get a tracklist with timestamps.
+- **Download as WAV or Opus:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time (to the sample, in both formats), and you get a tracklist with timestamps. Opus (160 kbps, via WebCodecs) is about 9× smaller than WAV.
 - **15 styles in two groups:**
   - **Chill:** Chillhop, Jazz Café, Sleepy, Dusty Boom Bap, Bossa Lounge, Synth Dusk, Rainy Piano.
   - **Groove:** Bedroom Rock, Warehouse Techno, Deep House, Liquid DnB, Outrun, Funk Lab, Dub Station, 8-bit Arcade.
-  - The club styles (techno, house, DnB, outrun) use a DJ-friendly form: drum intros, breakdowns, builds with snare rolls and risers, then drops.
+  - The club styles (techno, house, DnB, outrun) use a DJ-friendly form: drum intros, breakdowns, builds with snare rolls and risers, then drops. Consecutive club tracks are beat-matched DJ-style: the next track's drums come in over the last 4 bars of the previous one, at the same tempo and in a compatible key.
 - **Themed playlists:** a playlist follows a theme style and drifts to related styles every few songs. The *variety* setting goes from one theme to anything goes.
 - **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, felt piano, nylon and fuzz guitar, organ, clavinet, acid 303, reese, slap bass, supersaw, sax, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments, and sometimes doubles the chords with a second instrument.
 - **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace and ocean ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
+- **More like this:** pin a song you like and the radio keeps writing new songs with the same instruments, groove and sound.
+- **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.
 
 No samples and no server. Every sound is synthesized with the Web Audio API or generated in JS (drum kits, Karplus-Strong guitar, ambience beds, reverb IRs).
