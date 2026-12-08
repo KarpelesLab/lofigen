@@ -19,7 +19,7 @@ No samples and no server. Every sound is synthesized with the Web Audio API or g
 
 ## Quick start for LLMs / agents (render audio from the command line)
 
-Requires Node 20+. The CLI uses [`node-web-audio-api`](https://github.com/ircam-ismm/node-web-audio-api) (prebuilt native binaries for Linux, macOS and Windows on x64/arm64), so no browser is needed.
+Requires Node 20+. The CLI uses [`node-web-audio-api`](https://github.com/ircam-ismm/node-web-audio-api) (prebuilt native binaries for Linux, macOS and Windows on x64/arm64), so no browser is needed. On Linux the native module links against PipeWire's client library; on minimal systems install it first (`apt install libpipewire-0.3-0t64`, or `libpipewire-0.3-0` on older Debian/Ubuntu). Nothing is played: rendering is fully offline.
 
 ```sh
 git clone https://github.com/KarpelesLab/lofigen.git
@@ -55,6 +55,7 @@ Output is 16-bit stereo WAV, streamed to disk chunk by chunk, so long mixes don'
 ```sh
 npm install
 npm run dev      # dev server
+npm test         # engine tests (FULL=1 for the exhaustive sweep)
 npm run build    # production build (deployed to GitHub Pages on every push to master)
 ```
 
