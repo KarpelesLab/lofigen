@@ -36,6 +36,10 @@ Usage: npx tsx cli/lofigen.ts [options]
       --rate <hz>      44100 or 48000 (default 44100)
       --list-styles    print available styles and exit
       --plan           print the tracklist without rendering
+      --sampler <dir>  render one short clip per style (x --count) into <dir> for
+                       quick listening, plus an index.txt describing each clip
+      --count <n>      clips per style for --sampler (default 2)
+      --clip <t>       clip length for --sampler (default 60s)
   -h, --help
 `
 
@@ -53,6 +57,9 @@ const { values: a } = parseArgs({
     fx: { type: 'string' },
     rate: { type: 'string', default: '44100' },
     'list-styles': { type: 'boolean' },
+    sampler: { type: 'string' },
+    count: { type: 'string', default: '2' },
+    clip: { type: 'string', default: '60s' },
     plan: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -72,6 +79,48 @@ function parseDuration(s: string): number {
   const m = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/)
   if (!m || !s) throw new Error(`bad duration: ${s}`)
   return (+(m[1] ?? 0)) * 3600 + (+(m[2] ?? 0)) * 60 + +(m[3] ?? 0)
+}
+
+async function render(songs: Parameters<typeof streamPlanned>[0], starts: number[], dur: number, out: string, fxs: typeof DEFAULT_FX) {
+  const file = createWriteStream(out)
+  let lastMsg = ''
+  await streamPlanned(songs, starts, dur, {
+    fx: fxs,
+    sampleRate: +a.rate!,
+    onProgress: (p) => {
+      if (p.message !== lastMsg && process.stderr.isTTY) process.stderr.write(`\r\x1b[K${Math.round(p.frac * 100)}% ${p.message}`)
+      lastMsg = p.message
+    },
+  }, (b) => new Promise<void>((res) => (file.write(Buffer.from(b instanceof ArrayBuffer ? b : b.buffer)) ? res() : file.once('drain', res))))
+  await new Promise((r) => file.end(r))
+  if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+}
+
+if (a.sampler) {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const dir = a.sampler
+  mkdirSync(dir, { recursive: true })
+  const clip = parseDuration(a.clip!)
+  const ids = a.styles && a.styles !== 'all' ? (a.styles.split(',') as StyleId[]) : STYLES.map((s) => s.id)
+  const base = a.seed !== undefined ? +a.seed : 1
+  const index: string[] = []
+  for (const id of ids) {
+    for (let n = 0; n < +a.count!; n++) {
+      const g = { ...structuredClone(DEFAULT_GEN), styles: [id], variety: 0, songLength: clip }
+      for (const k of ['energy', 'complexity', 'tempo'] as const) if (a[k] !== undefined) g[k] = +a[k]!
+      const sd = base * 1000 + n
+      const { songs, starts } = planMix(sd, g, clip)
+      const p = songs[0]
+      const name = `${id}-${n + 1}.wav`
+      const t = Date.now()
+      await render(songs, starts, clip, `${dir}/${name}`, { ...DEFAULT_FX, vinyl: 0 })
+      const line = `${name.padEnd(16)} seed ${sd}  ${NOTE_NAMES[p.key]} ${p.mode} ${p.bpm.toFixed(0)}bpm  keys=${p.keys}${p.keys2 ? '+' + p.keys2 : ''} lead=${p.lead} bass=${p.bass} pad=${p.pad} drums=${p.drums}/${p.kit} comp=${p.comp} bassline=${p.bassline}`
+      index.push(line)
+      console.log(`${line}  (${((Date.now() - t) / 1000).toFixed(1)}s)`)
+    }
+  }
+  writeFileSync(`${dir}/index.txt`, index.join('\n') + '\n')
+  process.exit(0)
 }
 
 const duration = parseDuration(a.duration!)
@@ -101,17 +150,6 @@ songs.forEach((p, i) =>
 if (a.plan) process.exit(0)
 
 const out = a.out ?? `lofigen-${seed}.wav`
-const file = createWriteStream(out)
 const t0 = Date.now()
-let lastMsg = ''
-await streamPlanned(songs, starts, duration, {
-  fx,
-  sampleRate: +a.rate!,
-  onProgress: (p) => {
-    if (p.message !== lastMsg && process.stderr.isTTY) process.stderr.write(`\r\x1b[K${Math.round(p.frac * 100)}% ${p.message}`)
-    lastMsg = p.message
-  },
-}, (b) => new Promise<void>((res) => (file.write(Buffer.from(b instanceof ArrayBuffer ? b : b.buffer)) ? res() : file.once('drain', res))))
-await new Promise((r) => file.end(r))
-if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+await render(songs, starts, duration, out, fx)
 console.log(`wrote ${out} in ${((Date.now() - t0) / 1000).toFixed(1)}s`)

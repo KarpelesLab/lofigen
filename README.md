@@ -35,6 +35,7 @@ npm run render -- -d 1h -s 42 --styles techno,house --fx rain=0.3 -o set.wav
 # just print the planned tracklist (no rendering)
 npm run render -- -d 30m -s 7 --styles all --plan
 
+npm run render -- --sampler clips/ --count 2 --clip 45s   # one short clip per style + index.txt, for quick listening
 npm run render -- --list-styles   # style ids
 npm run render -- --help          # all options
 ```
