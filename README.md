@@ -13,7 +13,7 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **Themed playlists:** a playlist follows a theme style and drifts to related styles every few songs. The *variety* setting goes from one theme to anything goes.
 - **Written, not random:** each song states a lead hook, varies it (sequence, inversion, displacement, fragments), foreshadows it in the verses and brings it back in the final chorus. Each playlist keeps a few signature motifs that come back in later songs, transposed and re-harmonized: as the lead hook, as a counter-line in the lead's rests, as a vocal-chop riff cut from the motif's rhythm, or (in songs with no lead) on the sparkle layer or as the top voice of the keys in a break. Chords move with smooth voice leading, and the chill and jazz styles add borrowed chords, secondary dominants, ii–V turnarounds and tritone subs (club styles stay static).
 - **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, FM e-piano, felt piano, nylon, chorus, muted and fuzz guitar, koto, organ, clavinet, horn section, acid 303, reese, slap and FM bass, log drum, supersaw, sax, shakuhachi, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments (its drum kit is retuned too), and sometimes doubles the chords with a second instrument. Drum hits rotate through several slightly different renderings and change colour with velocity (soft hits darker, accented snares become rimshots).
-- **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace and ocean ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
+- **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace, ocean and summer-night (crickets) ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
 - **Sleep / focus timer:** 15 to 90 minutes, then the radio fades out over 30 seconds and pauses.
 - **Scenes:** one-click presets (Rainy café, 3 am drive, Beach at dusk, Late-night study, Warehouse, Sunday morning, Arcade, Snowed in) set the styles, feel, effects and ambience together and tint the visualizer. Share links remember the scene.
 - **Ratings that steer the radio:** 👍/👎 the playing song (or anything in the history) and upcoming songs quietly lean toward the styles, instruments, tempo and energy you liked. 👎 on the playing song also skips it, instantly when the next song is already rendered (taste changes never throw away songs that are ready). Your taste is kept in the browser until you hit *reset taste*.
@@ -90,7 +90,7 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 - `src/engine/grooves.ts`: comp, bass line and drum patterns for the City Pop, Koto, Amapiano and Afrobeat styles.
 - `src/engine/instruments.ts`: synth voices.
 - `src/engine/samples.ts`: generated drum kits, plucks and IRs.
-- `src/engine/ambience.ts`: generated ambience beds (vinyl, rain, fireplace, ocean).
+- `src/engine/ambience.ts`: generated ambience beds (vinyl, rain, fireplace, ocean, crickets): event-based, seamless loops, levelled by loudness.
 - `src/engine/render.ts`: renders one song with an OfflineAudioContext.
 - `src/engine/fx.ts`: master chain, shared by live playback and export.
 - `src/engine/player.ts`: endless live player.
