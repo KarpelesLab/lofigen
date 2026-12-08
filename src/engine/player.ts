@@ -68,6 +68,7 @@ export class LivePlayer {
 
   async play() {
     const ctx = this.ensureCtx()
+    if (this.fading) this.cancelFade()
     if (this.state === 'paused') {
       await ctx.resume()
       this.state = 'playing'
@@ -88,6 +89,33 @@ export class LivePlayer {
     await this.ctx.suspend()
     this.state = 'paused'
     this.onChange()
+  }
+
+  private fading = false
+  /** fade the radio out over `sec` seconds, then pause (sleep timer) */
+  async fadeOut(sec: number) {
+    const ctx = this.ctx
+    const out = this.master?.output
+    if (!ctx || !out || this.state !== 'playing' || this.fading) return
+    this.fading = true
+    const now = ctx.currentTime
+    out.gain.cancelScheduledValues(now)
+    out.gain.setValueAtTime(out.gain.value, now)
+    // equal-loudness-ish: most of the drop happens late
+    out.gain.setValueCurveAtTime(Float32Array.from({ length: 64 }, (_, i) => Math.cos(((i / 63) * Math.PI) / 2) ** 2), now, sec)
+    await new Promise((r) => setTimeout(r, sec * 1000 + 100))
+    if (!this.fading) return
+    await this.pause()
+    this.cancelFade()
+  }
+
+  /** abort a running fade and restore full volume */
+  cancelFade() {
+    this.fading = false
+    const out = this.master?.output
+    if (!this.ctx || !out) return
+    out.gain.cancelScheduledValues(0)
+    out.gain.setValueAtTime(1, this.ctx.currentTime)
   }
 
   stop() {

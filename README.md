@@ -13,6 +13,7 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **Themed playlists:** a playlist follows a theme style and drifts to related styles every few songs. The *variety* setting goes from one theme to anything goes.
 - **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, felt piano, nylon and fuzz guitar, organ, clavinet, acid 303, reese, slap bass, supersaw, sax, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments, and sometimes doubles the chords with a second instrument.
 - **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace and ocean ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
+- **Sleep / focus timer:** 15 to 90 minutes, then the radio fades out over 30 seconds and pauses.
 - **More like this:** pin a song you like and the radio keeps writing new songs with the same instruments, groove and sound.
 - **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.

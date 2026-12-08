@@ -41,6 +41,29 @@ player.onChange = refresh
 let tick = 0
 
 const plan = computed(() => np.value?.plan ?? null)
+// sleep / focus timer: fade out and pause when it runs out
+const SLEEP_OPTS = [0, 15, 30, 45, 60, 90]
+const FADE = 30
+const sleepAt = ref<number | null>(null)
+const sleepLeft = ref(0)
+function cycleSleep() {
+  const cur = sleepAt.value ? Math.round((sleepAt.value - Date.now()) / 60000) : 0
+  const next = SLEEP_OPTS.find((m) => m > cur) ?? 0
+  player.cancelFade()
+  sleepAt.value = next ? Date.now() + next * 60000 : null
+  sleepTick()
+}
+function sleepTick() {
+  if (!sleepAt.value) return
+  sleepLeft.value = Math.max(0, (sleepAt.value - Date.now()) / 1000)
+  if (sleepLeft.value <= FADE && ui.state === 'playing') {
+    const left = sleepLeft.value
+    sleepAt.value = null
+    player.fadeOut(Math.max(1, left))
+  }
+}
+const sleepLabel = computed(() => (sleepAt.value ? `⏾ ${fmt(sleepLeft.value)}` : '⏾ timer'))
+
 function likeThis() {
   if (ui.pinned) player.pin(null)
   else if (plan.value) player.pin(plan.value)
@@ -183,7 +206,10 @@ function onKey(e: KeyboardEvent) {
 }
 
 onMounted(() => {
-  tick = window.setInterval(refresh, 250)
+  tick = window.setInterval(() => {
+    refresh()
+    sleepTick()
+  }, 250)
   window.addEventListener('keydown', onKey)
   if ('mediaSession' in navigator) {
     navigator.mediaSession.setActionHandler('play', () => player.play())
@@ -254,6 +280,12 @@ onBeforeUnmount(() => {
             :title="ui.pinned ? 'Stop making variations (L)' : 'Keep the instruments and groove of this song, write new music with them (L)'"
             @click="likeThis"
           >{{ ui.pinned ? '♥ unpin' : '♡ more like this' }}</button>
+          <button
+            class="btn ghost"
+            :class="{ on: sleepAt }"
+            title="Sleep / focus timer: fades out and pauses when it runs out (click to cycle 15 · 30 · 45 · 60 · 90 min · off)"
+            @click="cycleSleep"
+          >{{ sleepLabel }}</button>
           <button class="btn ghost" title="Restart the radio with a new seed" @click="newSeed">new seed</button>
           <span class="seedlbl mono" title="Seed: share it to get the same songs">#{{ player.seed }}</span>
         </div>
