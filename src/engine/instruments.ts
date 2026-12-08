@@ -38,6 +38,8 @@ export class Instruments {
   private waves = new Map<string, PeriodicWave>()
   private bufs = new Map<string, AudioBuffer>()
   private glide = new Map<string, number>()
+  /** absolute time of this context's t=0 (windowed rendering) */
+  toff = 0
   private live: { end: number; node: AudioNode }[] = []
   private curEnd = 0
   private noiseBuf: AudioBuffer
@@ -154,6 +156,11 @@ export class Instruments {
   }
 
   /** Disconnect voices that have finished so the renderer stops pulling them. */
+  /** continue portamento state from another instance (windowed rendering) */
+  inherit(o: Instruments) {
+    this.glide = o.glide
+  }
+
   reap(now: number) {
     const keep: typeof this.live = []
     for (const l of this.live) {
@@ -473,7 +480,7 @@ export class Instruments {
         const o = this.osc('glottal', f * 0.95, t, stop)
         o.frequency.setTargetAtTime(f, t, 0.035)
         this.vibrato(o.frequency, t, stop, 5.3, f * (0.006 + 0.006 * T.detune), 0.28)
-        const h = Math.abs(Math.sin(m * 12.9898 + t * 78.233) * 43758.5453) % 1
+        const h = Math.abs(Math.sin(m * 12.9898 + (t + this.toff) * 78.233) * 43758.5453) % 1
         // character picks the "word": low = oo/o (soft), high = ah/eh (open)
         const pool = T.character < 0.5 ? [2, 1, 4, 1] : [0, 4, 3, 1]
         const v1 = VOWELS[pool[Math.floor(h * 4)]]

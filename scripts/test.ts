@@ -115,5 +115,23 @@ await test('rendering is deterministic, loud enough and does not clip', async ()
   }
 })
 
+await test('windowed stem rendering (Node) matches a single-context render', async () => {
+  const g = globalThis as { __lofigenNoStems?: boolean }
+  for (const st of ['chillhop', 'dusk'] as const) {
+    const p = planSong(5, 0, { ...DEFAULT_GEN, styles: [st], variety: 0, songLength: 30 })
+    g.__lofigenNoStems = true
+    const a = (await renderSong(p, 22050, { raw: true })).buffer
+    g.__lofigenNoStems = false
+    const b = (await renderSong(p, 22050, { raw: true })).buffer
+    let sig = 0, err = 0
+    for (let c = 0; c < 2; c++) {
+      const x = a.getChannelData(c), y = b.getChannelData(c)
+      for (let i = 0; i < x.length; i++) (sig += x[i] ** 2), (err += (x[i] - y[i]) ** 2)
+    }
+    const snr = 10 * Math.log10(sig / Math.max(err, 1e-30))
+    assert.ok(snr > 55, `${st}: SNR ${snr.toFixed(1)} dB`)
+  }
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)

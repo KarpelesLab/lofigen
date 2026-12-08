@@ -2,7 +2,7 @@
 import { compose, type DrumKind, type NoteEv, type Score } from './composer'
 import { Instruments, type InstId } from './instruments'
 import { crushCurve, getIR, getKit, tanhCurve } from './samples'
-import type { SongPlan } from './types'
+import type { SongPlan, Timbre } from './types'
 import { integratedLoudness } from './loudness'
 import { STYLE_MAP } from './styles'
 
@@ -37,7 +37,12 @@ export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw
   const total = plan.musicLen + plan.tail
   const length = Math.ceil(total * sampleRate)
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate })
-  const { jobs, ins } = buildGraph(ctx, plan, score)
+  // node-web-audio-api's suspend() is unreliable (native panics), so in Node the
+  // note voices are pre-rendered into per-part stems in short windows instead.
+  const jit = typeof window !== 'undefined' && !(globalThis as { __lofigenNoJit?: boolean }).__lofigenNoJit
+  const stems = !jit && !(globalThis as { __lofigenNoStems?: boolean }).__lofigenNoStems
+  const { jobs, ins, lanes } = buildGraph(ctx, plan, score, stems)
+  if (stems) await renderStems(ctx, lanes)
   // Create note nodes just in time: Chrome keeps pulling every connected node on
   // each render quantum, so building the whole song up-front is quadratic.
   const W = 2
@@ -46,9 +51,6 @@ export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw
   const runBucket = (k: number) => buckets[k]?.forEach((f) => f())
   runBucket(0)
   runBucket(1)
-  // node-web-audio-api's suspend() is unreliable (native panics), and its
-  // engine doesn't need the trick as badly: schedule everything up front there.
-  const jit = typeof window !== 'undefined' && !(globalThis as { __lofigenNoJit?: boolean }).__lofigenNoJit
   let flushed = false
   const flushAll = (from: number) => {
     if (flushed) return
@@ -81,8 +83,92 @@ interface Job {
   run: () => void
 }
 
-function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs: Job[]; ins: Instruments } {
+/** one instrument part: its notes end up summed (and panned) into `bus` */
+interface Lane {
+  bus: GainNode
+  notes: { inst: InstId; e: NoteEv; pan: number; tn: Timbre }[]
+}
+
+const slotOf = (pan: number | undefined) => Math.round((pan ?? 0) * 3) / 3
+
+/**
+ * Render every lane's voices in short windows (each its own small context, so
+ * the engine never carries thousands of idle nodes), then feed the resulting
+ * stereo stems into the lanes' buses in the main graph.
+ */
+async function renderStems(main: OfflineAudioContext, lanes: Lane[]) {
+  const sr = main.sampleRate
+  const length = main.length
+  const used = lanes.filter((l) => l.notes.length)
+  if (!used.length) return
+  const stems = used.map(() => [new Float32Array(length), new Float32Array(length)])
+  const all = used.flatMap((l, li) => l.notes.map((n) => ({ ...n, li }))).sort((a, b) => a.e.t - b.e.t)
+  // ~4 s windows, aligned to the 128-frame render quantum so k-rate automation
+  // lands on the same frames as in a single-context render
+  const WN = 128 * Math.round((4 * sr) / 128)
+  const C = used.length * 2
+  let prev: Instruments | null = null
+  let k = 0
+  for (let s0 = 0; s0 < length && k < all.length; s0 += WN) {
+    const w0 = s0 / sr
+    const notes: typeof all = []
+    while (k < all.length && all[k].e.t < (s0 + WN) / sr) notes.push(all[k++])
+    if (!notes.length) continue
+    const end = Math.max(...notes.map((n) => n.e.t + n.e.d)) + 3.5
+    const len = Math.min(length - s0, Math.ceil((end - w0) * sr))
+    if (len <= 0) continue
+    const ctx = new OfflineAudioContext({ numberOfChannels: C, length: len, sampleRate: sr })
+    ctx.destination.channelInterpretation = 'discrete'
+    const merger = ctx.createChannelMerger(C)
+    merger.connect(ctx.destination)
+    const slots = used.map((_, li) => {
+      const sum = ctx.createGain()
+      sum.channelCount = 2
+      sum.channelCountMode = 'explicit'
+      const split = ctx.createChannelSplitter(2)
+      sum.connect(split)
+      split.connect(merger, 0, li * 2)
+      split.connect(merger, 1, li * 2 + 1)
+      const m = new Map<number, AudioNode>([[0, sum]])
+      return (p: number) => {
+        let n = m.get(p)
+        if (!n) {
+          const sp = ctx.createStereoPanner()
+          sp.pan.value = p * 0.8
+          sp.connect(sum)
+          m.set(p, sp)
+          n = sp
+        }
+        return n
+      }
+    })
+    const ins = new Instruments(ctx)
+    ins.toff = w0
+    if (prev) ins.inherit(prev)
+    prev = ins
+    for (const n of notes) ins.play(n.inst, { ...n.e, t: n.e.t - w0 }, slots[n.li](n.pan), n.tn)
+    const buf = await ctx.startRendering()
+    for (let li = 0; li < used.length; li++)
+      for (let c = 0; c < 2; c++) {
+        const src = buf.getChannelData(li * 2 + c)
+        const dst = stems[li][c]
+        for (let i = 0; i < src.length; i++) dst[s0 + i] += src[i]
+      }
+  }
+  used.forEach((l, li) => {
+    const b = main.createBuffer(2, length, sr)
+    b.getChannelData(0).set(stems[li][0])
+    b.getChannelData(1).set(stems[li][1])
+    const src = main.createBufferSource()
+    src.buffer = b
+    src.connect(l.bus)
+    src.start(0)
+  })
+}
+
+function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score, stems: boolean): { jobs: Job[]; ins: Instruments; lanes: Lane[] } {
   const jobs: Job[] = []
+  const lanes: Lane[] = []
   const ins = new Instruments(ctx)
   const g = (v = 1) => {
     const n = ctx.createGain()
@@ -186,8 +272,9 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
     if (verb > 0) bus.connect(g(verb)).connect(room)
     if (echoSend > 0) bus.connect(g(echoSend)).connect(echo)
     const slots = new Map<number, AudioNode>()
-    return (pan: number | undefined) => {
-      const p = Math.round((pan ?? 0) * 3) / 3
+    const lane: Lane = { bus, notes: [] }
+    lanes.push(lane)
+    const slot = (p: number) => {
       if (p === 0) return bus
       let s = slots.get(p)
       if (!s) {
@@ -197,6 +284,7 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
       }
       return s
     }
+    return { lane, slot }
   }
 
   const drive = (inst: string, dest: AudioNode): AudioNode => {
@@ -230,10 +318,14 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
   }
   const keys = part(KEYS_GAIN[plan.keys] ?? 1, drive(plan.keys, keysDest), 0.35, plan.keysEcho)
   const tone = plan.tone
-  const play = (inst: InstId, evs: NoteEv[], dest: (p?: number) => AudioNode, tn = tone.keys) => {
+  const play = (inst: InstId, evs: NoteEv[], to: ReturnType<typeof part>, tn = tone.keys, fixedPan?: number) => {
     for (const e of evs) {
-      const d = dest(e.pan)
-      jobs.push({ t: e.t, run: () => ins.play(inst, e, d, tn) })
+      const p = slotOf(fixedPan ?? e.pan)
+      if (stems) to.lane.notes.push({ inst, e, pan: p, tn })
+      else {
+        const d = to.slot(p)
+        jobs.push({ t: e.t, run: () => ins.play(inst, e, d, tn) })
+      }
     }
   }
   play(plan.keys, sc.keys, keys)
@@ -249,12 +341,12 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
 
   if (sc.lead.length) {
     const lead = part(plan.lead === 'supersaw' ? 0.5 : 0.7, drive(plan.lead, mix), 0.45, 0.35)
-    play(plan.lead, sc.lead, () => lead(0.15), tone.lead)
+    play(plan.lead, sc.lead, lead, tone.lead, 0.15)
   }
 
   if (sc.extra.length) {
     const extra = part(0.55, mix, 0.6, 0.5)
-    play(sc.extraInst, sc.extra, () => extra(-0.35), tone.lead)
+    play(sc.extraInst, sc.extra, extra, tone.lead, -0.35)
   }
 
   if (sc.bass.length) {
@@ -295,7 +387,7 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
     src.start(0)
   }
   jobs.sort((a, b) => a.t - b.t)
-  return { jobs, ins }
+  return { jobs, ins, lanes }
 }
 
 function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
