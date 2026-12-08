@@ -18,6 +18,8 @@ export interface ExportOptions {
   sampleRate: number
   onProgress?: (p: ExportProgress) => void
   signal?: AbortSignal
+  /** Vorbis-comment tags for Opus files */
+  tags?: Record<string, string>
 }
 
 const CHUNK = 45
@@ -39,7 +41,7 @@ export async function exportPlanned(
 ): Promise<Blob> {
   if (o.format === 'opus') {
     const { encodeOpus } = await import('./opus')
-    return encodeOpus((sink) => renderMastered(songs, starts, duration, { ...o, sampleRate: 48000 }, sink), duration, o.signal)
+    return encodeOpus((sink) => renderMastered(songs, starts, duration, { ...o, sampleRate: 48000 }, sink), duration, o.signal, { ARTIST: 'lofigen', ENCODER: 'lofigen', ...o.tags })
   }
   const parts: BlobPart[] = []
   await streamPlanned(songs, starts, duration, o, (b) => {

@@ -5,6 +5,7 @@ import Slider from './components/Slider.vue'
 import Timeline from './components/Timeline.vue'
 import Visualizer from './components/Visualizer.vue'
 import { exportPlanned, fmt } from './engine/exporter'
+import { opusSupported } from './engine/opus'
 import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
 import { STYLES, STYLE_MAP } from './engine/styles'
 import { NOTE_NAMES } from './engine/theory'
@@ -149,14 +150,19 @@ async function downloadSong(p: SongPlan) {
   if (typeof songDl[p.index] === 'number') return
   songDl[p.index] = 0
   try {
+    // same format as the export panel's last choice
+    const pref = localStorage.getItem('lofigen.format')
+    const opus = pref === 'opus' && (await opusSupported())
     const blob = await exportPlanned([p], [0], p.musicLen + p.tail, {
       fx: effectiveFx(player.seed),
-      sampleRate: 44100,
+      sampleRate: pref === 'wav48' ? 48000 : 44100,
+      format: opus ? 'opus' : 'wav',
+      tags: { TITLE: p.title, GENRE: p.styleName },
       onProgress: (pr) => (songDl[p.index] = pr.frac),
     })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = `${p.title.replace(/[^\w\- ,()]+/g, '')}.wav`
+    a.download = `${p.title.replace(/[^\w\- ,()]+/g, '')}.${opus ? 'opus' : 'wav'}`
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
     songDl[p.index] = 'done'
@@ -341,14 +347,14 @@ onBeforeUnmount(() => {
         <ExportPanel :live-seed="player.seed" />
         <section v-if="ui.history.length" class="panel history">
           <h2>Played</h2>
-          <p class="hint">Liked one? Grab it as a WAV.</p>
+          <p class="hint">Liked one? Save it (in the format picked under <em>Take it home</em>), or ♡ it from the player for more like it.</p>
           <ul>
             <li v-for="p in ui.history" :key="p.seed">
               <span class="dot" :style="{ background: `hsl(${p.hue} 80% 65%)` }"></span>
               <span class="ht">{{ p.title }}</span>
               <span class="hm">{{ p.styleName }} · {{ fmt(p.musicLen) }}</span>
               <button class="btn small ghost" :disabled="typeof songDl[p.index] === 'number'" @click="downloadSong(p)">
-                {{ typeof songDl[p.index] === 'number' ? Math.round((songDl[p.index] as number) * 100) + '%' : songDl[p.index] === 'done' ? '✓ wav' : '⤓ wav' }}
+                {{ typeof songDl[p.index] === 'number' ? Math.round((songDl[p.index] as number) * 100) + '%' : songDl[p.index] === 'done' ? '✓ saved' : '⤓ save' }}
               </button>
             </li>
           </ul>

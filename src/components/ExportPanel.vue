@@ -74,6 +74,7 @@ async function render() {
       fx: effectiveFx(seed.value),
       sampleRate: sampleRate.value,
       format: format.value === 'opus' ? 'opus' : 'wav',
+      tags: { TITLE: `lofigen mix #${seed.value} (${fmt(duration.value)})`, ALBUM: 'lofigen' },
       signal: abort.signal,
       onProgress: (p) => {
         progress.value = p.frac
