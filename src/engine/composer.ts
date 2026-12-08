@@ -1,6 +1,9 @@
 // Turns a SongPlan into concrete timed note/drum events.
-import { Rng } from './rng'
-import { MODE_SCALES, PENTATONIC, QUALITIES, chordPcs, harmonyColor, reharmonize, voiceChord, type Chord, type HarmBar } from './theory'
+import { Rng, hashSeed } from './rng'
+import {
+  MODE_SCALES, PENTATONIC, QUALITIES, chordPcs, displaceMotif, fragmentMotif, harmonyColor, invertMotif, makeMotif,
+  playlistMotifs, reharmonize, seqMotif, varyRhythm, voiceChord, type Chord, type HarmBar, type Motif,
+} from './theory'
 import { STYLE_MAP } from './styles'
 import type { LeadInst, Section, SongPlan } from './types'
 
@@ -71,6 +74,25 @@ interface BarCtx {
 }
 
 const BOSSA_CLAVE = [0, 6, 12, 20, 26] // 16th steps over two bars
+
+/** chance that a song borrows its lead hook from the playlist's motif library */
+const HOOK_REUSE = 0.45
+
+/**
+ * The song's lead hook: sometimes one of the playlist's motifs (rhythm-varied;
+ * transposed and re-harmonized when it is realized), otherwise a fresh one.
+ * `lib` is the library index, or -1.
+ */
+export function songHook(plan: SongPlan, rl: Rng, density: number): { hook: Motif; lib: number } {
+  const rh = new Rng(hashSeed(plan.seed, 'hook'))
+  const lib = plan.playlistSeed === undefined ? [] : playlistMotifs(plan.playlistSeed, plan.theme)
+  if (lib.length && rh.chance(HOOK_REUSE)) {
+    // the first motif is the playlist's signature: it comes back most often
+    const i = rh.weighted(lib.map((_, j) => [j, j === 0 ? 3 : j === 1 ? 1.6 : 1] as const))
+    return { hook: varyRhythm(lib[i], rh, density), lib: i }
+  }
+  return { hook: makeMotif(rl, density), lib: -1 }
+}
 
 export function compose(plan: SongPlan): Score {
   const rng = new Rng(plan.seed)
@@ -668,78 +690,131 @@ export function compose(plan: SongPlan): Score {
     const scaleIv = plan.complexity > 0.55 && rl.chance(0.6) ? MODE_SCALES[plan.mode] : PENTATONIC[plan.mode]
     const lo = leadInst === 'musicbox' || leadInst === 'bell' ? 72 : 67
     const hi = lo + 17
-    // motif: rhythm over 2 bars on an 8th grid + contour steps
+    // the hook: a 2-bar motif, sometimes one of the playlist's own (see songHook)
     const density = 0.3 + 0.45 * plan.complexity
-    const rhythm: { p: number; d: number }[] = []
-    for (let p = 0; p < 8; ) {
-      if (rl.chance(1 - density) || (p === 0 && rl.chance(0.3))) {
-        p += rl.pick([0.5, 1])
-        continue
-      }
-      const d = rl.weighted([[0.5, 4], [1, 4], [1.5, 2], [2, 1.5], [3, 0.7]] as const)
-      rhythm.push({ p, d: Math.min(d, 8 - p) })
-      p += d
-    }
-    if (rhythm.length < 2) rhythm.push({ p: 0, d: 1.5 }, { p: 2, d: 2 })
-    rhythm.sort((a, b) => a.p - b.p)
+    const hook = songHook(plan, rl, density).hook
     // at fast tempos (dnb) phrase over 4 bars instead of 2
     const G = plan.bpm > 140 ? 2 : 1
-    if (G > 1) for (const r of rhythm) { r.p *= G; r.d *= G }
-    const contour = rhythm.map(() => rl.weighted([[-2, 1], [-1, 3], [0, 1.2], [1, 3], [2, 1], [3, 0.4], [-3, 0.4]] as const))
-    const answer = contour.map((s, i) => (i >= contour.length / 2 ? rl.weighted([[-2, 1], [-1, 3], [1, 2], [2, 1]] as const) : s))
+    // development: how this song varies its hook (sequence, inversion, displacement, fragment)
+    // sequence toward the side of the hook with more room (the hook is centred in the lead range)
+    const hs = hook.map((n) => n.s)
+    const seqStep = (Math.max(...hs) + Math.min(...hs) > 0 ? -1 : 1) * rl.pick([1, 1, 2])
+    const head = hook.filter((n) => n.p < 4)
+    const tail = hook.filter((n) => n.p >= 4)
+    // answer phrase: same opening bar, new second bar that comes home
+    let s = head.length ? head[head.length - 1].s : 0
+    const answer: Motif = [
+      ...(head.length ? head : hook.slice(0, 1)),
+      ...(tail.length ? tail : [{ p: 4, d: 2, s: 0 }]).map((n, i, a) => {
+        s += rl.weighted([[-2, 1], [-1, 3], [1, 2], [2, 1]] as const)
+        return { ...n, s: i === a.length - 1 ? (Math.abs(s) <= 1 ? 0 : Math.sign(s) * 2) : s }
+      }),
+    ]
+    const variants: Record<string, Motif> = {
+      hook,
+      answer,
+      seq: seqMotif(hook, seqStep),
+      inv: invertMotif(hook),
+      disp: displaceMotif(hook, 0.5),
+      frag: fragmentMotif(hook, seqStep),
+      head: head.length >= 2 ? head : hook,
+    }
+    const devs = rl.shuffle(['seq', 'inv', 'disp', 'frag'])
+    const [devA, devB] = devs
 
     const scaleNotes = (key: number) => {
       const out: number[] = []
-      for (let m = lo - 5; m <= hi + 5; m++) if (scaleIv.includes((m - key + 120) % 12)) out.push(m)
+      for (let m = lo - 7; m <= hi + 7; m++) if (scaleIv.includes((m - key + 120) % 12)) out.push(m)
       return out
     }
-    let idx = -1
-    const playPhrase = (startBar: number, nBars: number, sec: Section, kind: 'full' | 'sparse' | 'slow', lift: number) => {
-      for (let u = 0; u < nBars; u += 2 * G) {
-        const variant = (u / (2 * G)) % 2 === 1 ? answer : contour
-        if (kind === 'sparse' && (u / (2 * G)) % 2 === 0) continue
-        const b0 = bars[startBar + u]
-        if (!b0) break
-        const notes = scaleNotes(b0.key)
-        if (idx < 0) idx = notes.findIndex((m) => m >= lo + 4)
-        rhythm.forEach((rh, i) => {
-          if (kind === 'slow' && i % 2 === 1) return
-          const barOff = Math.floor(rh.p / 4)
-          const b = bars[startBar + u + barOff]
-          if (!b || b.sec !== sec || b.final) return
-          idx += variant[i] + (i === 0 ? lift : 0)
-          // keep inside range by reflecting
-          const top = notes.findLastIndex((n: number) => n <= hi)
-          const bot = notes.findIndex((n) => n >= lo)
-          if (idx > top) idx = Math.max(bot, top - (idx - top))
-          if (idx < bot) idx = Math.min(top, bot + (bot - idx))
-          let m = notes[idx]
-          const inBar = rh.p - barOff * 4
-          if (inBar === 0 || inBar === 2) {
-            // snap to a chord tone on strong beats
-            const pcs = chordPcs(b.root, b.q)
-            const cand = notes.map((n, j) => [n, j] as const).filter(([n]) => pcs.includes(n % 12))
-            if (cand.length) {
-              const [nm, j] = cand.reduce((a, c) => (Math.abs(c[0] - m) < Math.abs(a[0] - m) ? c : a))
-              m = nm
-              idx = j
+    /** scale index for the hook's first note: a chord tone of the section's first chord, hook centred in range */
+    const anchorFor = (b0: BarCtx) => {
+      const notes = scaleNotes(b0.key)
+      const ss = hook.map((n) => n.s)
+      const [minS, maxS] = [Math.min(...ss), Math.max(...ss)]
+      const pcs = chordPcs(b0.root, b0.q)
+      let best = notes.findIndex((m) => m >= lo + 4)
+      let bc = Infinity
+      for (let a = -minS; a + maxS < notes.length; a++) {
+        const [l, h] = [notes[a + minS], notes[a + maxS]]
+        const c = Math.abs((l + h) / 2 - (lo + hi) / 2) * 0.5 + Math.max(0, lo - l) * 2 + Math.max(0, h - hi) * 2 + (pcs.includes(notes[a] % 12) ? 0 : 4)
+        if (c < bc) [bc, best] = [c, a]
+      }
+      return best
+    }
+    const realize = (mot: Motif, startBar: number, sec: Section, anchor: number, kind: 'full' | 'slow', cadence: boolean) => {
+      const b0 = bars[startBar]
+      if (!b0) return
+      const notes = scaleNotes(b0.key)
+      const top = notes.findLastIndex((n) => n <= hi + 2)
+      const bot = notes.findIndex((n) => n >= lo - 2)
+      // a cell far out of range moves by an octave as a whole so its shape survives; small overshoots are clamped
+      const span = mot.map((n) => anchor + n.s)
+      const oct = scaleIv.length
+      const shift = Math.max(...span) > top + 2 ? -oct : Math.min(...span) < bot - 2 ? oct : 0
+      let prev = -1
+      mot.forEach((n, i) => {
+        if (kind === 'slow' && i % 2 === 1) return
+        const P = n.p * G
+        const barOff = Math.floor(P / 4)
+        const b = bars[startBar + barOff]
+        if (!b || b.sec !== sec || b.final) return
+        const inBar = P - barOff * 4
+        let d = n.d * G * (kind === 'slow' ? 1.6 : 1)
+        let ix = anchor + n.s + shift
+        if (ix > top) ix = top - (ix - top)
+        if (ix < bot) ix = bot + (bot - ix)
+        let m = notes[Math.max(0, Math.min(notes.length - 1, ix))]
+        const pcs = chordPcs(b.root, b.q)
+        const isLast = cadence && i === mot.length - 1
+        if (isLast) {
+          // cadence: settle on the chord root (or the tonic if it's in the chord), held
+          const goal = pcs.includes(b.key) ? b.key : b.root
+          const c = [m - 6, m - 5, m - 4, m - 3, m - 2, m - 1, m, m + 1, m + 2, m + 3, m + 4, m + 5].filter((x) => x % 12 === goal && x >= lo - 2 && x <= hi + 2)
+          if (c.length) m = c[0]
+          d *= 1.5
+        } else if (inBar === 0 || inBar === 2 || (inBar % 1 === 0 && d >= 1.5)) {
+          // strong beats and long notes sit on a chord tone (nearest; ties go toward the previous note)
+          if (!pcs.includes(m % 12)) {
+            let bestM = m
+            let bd = Infinity
+            for (let x = m - 4; x <= m + 4; x++) {
+              if (!pcs.includes(x % 12) || x < lo - 2 || x > hi + 2) continue
+              const dist = Math.abs(x - m) + (prev >= 0 ? Math.abs(x - prev) * 0.01 : 0)
+              if (dist < bd) [bd, bestM] = [dist, x]
             }
+            m = bestM
           }
-          else m = fitToChord(m, b)
-          const isLast = u + 2 * G >= nBars && i === rhythm.length - 1
-          const d = (kind === 'slow' ? rh.d * 1.6 : rh.d) * (isLast ? 1.5 : 1)
-          sc.lead.push({ t: b.t0 + sw(inBar) + rl.normal(0, 0.006), m, d: d * beat * 0.95, v: rl.range(0.55, 0.8) * (inBar % 1 ? 0.85 : 1) })
-        })
+        } else m = fitToChord(m, b)
+        prev = m
+        sc.lead.push({ t: b.t0 + sw(inBar) + rl.normal(0, 0.006), m, d: d * beat * 0.95, v: rl.range(0.55, 0.8) * (inBar % 1 ? 0.85 : 1) * (i === 0 ? 1.08 : 1) })
+      })
+    }
+    /** chorus plan: state, vary, restate, answer (the first and last chorus share a plan) */
+    const chorus = (nU: number, dev: string) =>
+      nU === 1 ? ['hook'] : nU === 2 ? ['hook', 'answer'] : nU === 3 ? ['hook', dev, 'answer'] : Array.from({ length: nU }, (_, u) => (u % 4 === 3 || u === nU - 1 ? 'answer' : u % 2 === 0 ? 'hook' : u % 8 === 5 ? devB : dev))
+    const playSection = (sec: Section, pick: (u: number, nU: number) => string | null, kind: 'full' | 'slow' = 'full') => {
+      const U = 2 * G
+      const nU = Math.ceil(sec.bars / U)
+      const anchor = anchorFor(bars[sec.startBar])
+      for (let u = 0; u < nU; u++) {
+        const v = pick(u, nU)
+        if (v) realize(variants[v], sec.startBar + u * U, sec, anchor, kind, kind === 'full' && u === nU - 1)
       }
     }
+    const firstB = plan.sections.find((s) => s.type === 'B')
     let aCount = 0
     for (const sec of plan.sections) {
-      if (sec.type === 'B') playPhrase(sec.startBar, sec.bars, sec, 'full', sec === lastB && plan.complexity > 0.5 ? 1 : 0)
-      else if (sec.type === 'A') {
+      if (sec.type === 'B') {
+        // the first and final choruses state the hook the same way; the ones between develop it
+        const dev = sec === firstB || sec === lastB ? devA : devB
+        playSection(sec, (u, nU) => chorus(nU, dev)[u])
+      } else if (sec.type === 'A') {
         aCount++
-        if ((aCount > 1 && rl.chance(0.6)) || plan.complexity > 0.7) playPhrase(sec.startBar, sec.bars, sec, 'sparse', 0)
-      } else if (sec.type === 'break' && rl.chance(0.5)) playPhrase(sec.startBar, sec.bars, sec, 'slow', 0)
-      else if (sec.type === 'bridge' && rl.chance(0.6)) playPhrase(sec.startBar, sec.bars, sec, 'sparse', -1)
+        // verses foreshadow the hook with its first bar
+        if ((aCount > 1 && rl.chance(0.6)) || plan.complexity > 0.7) playSection(sec, (u) => (u % 2 === 1 ? 'head' : null))
+      } else if (sec.type === 'break' && rl.chance(0.5)) playSection(sec, () => 'hook', 'slow')
+      else if (sec.type === 'bridge' && rl.chance(0.6)) playSection(sec, (u) => (u % 2 === 1 ? (devA === 'inv' ? 'seq' : 'inv') : null))
     }
   }
 

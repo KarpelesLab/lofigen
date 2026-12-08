@@ -415,6 +415,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     tone: { keys: tone(tr), lead: tone(tr), bass: tone(tr), pad: tone(tr), drums: tone(tr) },
     mixIn,
     mixOut,
+    playlistSeed: seed,
   }
   if (T) {
     // keep the template's sound: instruments, timbre, kit, groove

@@ -169,6 +169,8 @@ export interface SongPlan {
   mixOut: boolean
   /** title of the song this is a variation of ("more like this") */
   likeOf?: string
+  /** playlist seed: songs of a playlist share a small library of melodic motifs */
+  playlistSeed?: number
 }
 
 export const DEFAULT_GEN: GenSettings = {

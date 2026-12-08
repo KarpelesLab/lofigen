@@ -397,3 +397,96 @@ export function voiceChord(root: number, quality: string, prev: number[] | null,
 }
 
 export const NOTE_NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B']
+
+// ------------------------------------------------------------ melodic motifs
+
+/** One note of a hook: start and length in beats over a 2-bar cell, pitch in scale steps from the first note. */
+export interface MotifNote {
+  p: number
+  d: number
+  s: number
+}
+export type Motif = MotifNote[]
+
+/** A 2-bar hook on an 8th grid with a stepwise contour that stays within about an octave. */
+export function makeMotif(rng: Rng, density: number): Motif {
+  const out: Motif = []
+  for (let p = 0; p < 8; ) {
+    if (rng.chance(1 - density) || (p === 0 && rng.chance(0.3))) {
+      p += rng.pick([0.5, 1])
+      continue
+    }
+    const d = rng.weighted([[0.5, 4], [1, 4], [1.5, 2], [2, 1.5], [3, 0.7]] as const)
+    out.push({ p, d: Math.min(d, 8 - p), s: 0 })
+    p += d
+  }
+  if (out.length < 3) {
+    out.length = 0
+    out.push({ p: 0, d: 1, s: 0 }, { p: 1.5, d: 1, s: 0 }, { p: 4, d: 2, s: 0 })
+  }
+  let s = 0
+  out.forEach((n, i) => {
+    if (i) s += rng.weighted([[-2, 1], [-1, 3], [0, 1], [1, 3], [2, 1], [3, 0.4], [-3, 0.4]] as const)
+    if (s > 4) s = 8 - s
+    if (s < -3) s = -6 - s
+    n.s = s
+  })
+  // lean the last note back toward home
+  const last = out[out.length - 1]
+  if (Math.abs(last.s) > 2) last.s -= Math.sign(last.s)
+  return out
+}
+
+/** The playlist's hook library: 3-6 motifs fixed by the playlist seed and theme. */
+export function playlistMotifs(seed: number, theme: string): Motif[] {
+  const rng = new Rng(hashSeed(seed, 'motifs', theme))
+  return Array.from({ length: rng.int(3, 7) }, () => makeMotif(rng, rng.range(0.4, 0.7)))
+}
+
+/** Same tune, re-phrased: anticipate a downbeat, split a long note, or merge a quick pair. */
+export function varyRhythm(m: Motif, rng: Rng, density: number): Motif {
+  let out = m.map((n) => ({ ...n }))
+  const ops = 1 + (rng.chance(0.4) ? 1 : 0) + (density < 0.45 ? 1 : 0)
+  for (let k = 0; k < ops; k++) {
+    const op = density < 0.45 && k === ops - 1 ? 'merge' : rng.pick(['anticipate', 'split', 'merge'] as const)
+    if (op === 'anticipate') {
+      const c = out.filter((n, i) => i > 0 && n.p % 1 === 0 && out[i - 1].p + out[i - 1].d <= n.p - 0.5)
+      if (c.length) {
+        const n = rng.pick(c)
+        n.p -= 0.5
+        n.d += 0.5
+      }
+    } else if (op === 'split') {
+      const c = out.filter((n) => n.d >= 1.5)
+      if (c.length) {
+        const n = rng.pick(c)
+        const h = Math.round(n.d) / 2
+        out.push({ p: n.p + h, d: n.d - h, s: n.s + rng.pick([0, 1, -1]) })
+        n.d = h
+      }
+    } else if (out.length > 3) {
+      const i = rng.int(0, out.length - 1)
+      out[i].d = out[i + 1].p + out[i + 1].d - out[i].p
+      out = out.filter((_, j) => j !== i + 1)
+    }
+    out.sort((a, b) => a.p - b.p)
+  }
+  return out
+}
+
+export const seqMotif = (m: Motif, k: number): Motif => m.map((n) => ({ ...n, s: n.s + k }))
+/** melodic inversion, mirrored around the middle of the hook's range so it fills the same span */
+export function invertMotif(m: Motif): Motif {
+  const ss = m.map((n) => n.s)
+  const axis = Math.max(...ss) + Math.min(...ss)
+  return m.map((n) => ({ ...n, s: axis - n.s }))
+}
+/** shift the rhythm later by `off` beats (notes pushed past the cell are dropped) */
+export const displaceMotif = (m: Motif, off: number): Motif =>
+  m.filter((n) => n.p + off < 8).map((n) => ({ ...n, p: n.p + off, d: Math.min(n.d, 8 - n.p - off) }))
+/** the first bar of the hook, then the same bar sequenced by `k` steps */
+export function fragmentMotif(m: Motif, k: number): Motif {
+  const head = m.filter((n) => n.p < 4).map((n) => ({ ...n, d: Math.min(n.d, 4 - n.p) }))
+  if (head.length < 2) return seqMotif(m, k)
+  return [...head, ...head.map((n) => ({ ...n, p: n.p + 4, s: n.s + k }))]
+}
