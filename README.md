@@ -6,13 +6,13 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 
 - **Play forever:** songs are composed and synthesized on the fly and scheduled gaplessly.
 - **Download as WAV or Opus:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time (to the sample, in both formats), and you get a tracklist with timestamps. Opus (160 kbps, via WebCodecs) is about 9× smaller than WAV.
-- **18 styles in two groups:**
+- **19 styles in two groups:**
   - **Chill:** Chillhop, Jazz Café, Sleepy, Dusty Boom Bap, Bossa Lounge, Synth Dusk, Rainy Piano, Koto Garden (koto and shakuhachi in the hirajoshi and yo pentatonics, taiko and woodblocks).
-  - **Groove:** Bedroom Rock, Warehouse Techno, Deep House, Liquid DnB, Outrun, Funk Lab, Dub Station, 8-bit Arcade, City Pop (FM e-piano, slap or FM bass, chorus guitar cuts, gated snares), Amapiano (log drum bass, swung shakers, sparse jazzy piano).
+  - **Groove:** Bedroom Rock, Warehouse Techno, Deep House, Liquid DnB, Outrun, Funk Lab, Dub Station, 8-bit Arcade, City Pop (FM e-piano, slap or FM bass, chorus guitar cuts, gated snares), Amapiano (log drum bass, swung shakers, sparse jazzy piano), Afrobeat (interlocking muted guitars, organ or horn stabs, busy bass, bell, shekere and congas).
   - The club styles (techno, house, DnB, outrun, amapiano) use a DJ-friendly form: drum intros, breakdowns, builds with snare rolls and risers, then drops. Consecutive club tracks are beat-matched DJ-style: the next track's drums come in over the last 4 bars of the previous one, at the same tempo and in a compatible key.
 - **Themed playlists:** a playlist follows a theme style and drifts to related styles every few songs. The *variety* setting goes from one theme to anything goes.
 - **Written, not random:** each song states a lead hook, varies it (sequence, inversion, displacement, fragments), foreshadows it in the verses and brings it back in the final chorus. Each playlist keeps a few signature motifs that come back in later songs, transposed and re-harmonized: as the lead hook, as a counter-line in the lead's rests, as a vocal-chop riff cut from the motif's rhythm, or (in songs with no lead) on the sparkle layer or as the top voice of the keys in a break. Chords move with smooth voice leading, and the chill and jazz styles add borrowed chords, secondary dominants, ii–V turnarounds and tritone subs (club styles stay static).
-- **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, FM e-piano, felt piano, nylon, chorus and fuzz guitar, koto, organ, clavinet, acid 303, reese, slap and FM bass, log drum, supersaw, sax, shakuhachi, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments, and sometimes doubles the chords with a second instrument.
+- **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, FM e-piano, felt piano, nylon, chorus, muted and fuzz guitar, koto, organ, clavinet, horn section, acid 303, reese, slap and FM bass, log drum, supersaw, sax, shakuhachi, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments, and sometimes doubles the chords with a second instrument.
 - **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace and ocean ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
 - **Sleep / focus timer:** 15 to 90 minutes, then the radio fades out over 30 seconds and pauses.
 - **Scenes:** one-click presets (Rainy café, 3 am drive, Beach at dusk, Late-night study, Warehouse, Sunday morning, Arcade, Snowed in) set the styles, feel, effects and ambience together and tint the visualizer. Share links remember the scene.
@@ -84,10 +84,10 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 
 ## Layout
 
-- `src/engine/styles.ts`: the 18 style definitions (tempo, modes, instruments, drum feels, neighbours for themed playlists).
+- `src/engine/styles.ts`: the 19 style definitions (tempo, modes, instruments, drum feels, neighbours for themed playlists).
 - `src/engine/planner.ts`: playlist themes, per-song choices (key, tempo, instruments, timbre, structure), exact-duration fitting, and per-playlist vinyl level.
 - `src/engine/composer.ts`: turns a plan into chords and comping, bass lines (walking, acid, funk, dub…), drum patterns, motif-based melodies, builds and automation.
-- `src/engine/grooves.ts`: comp, bass line and drum patterns for the City Pop, Koto and Amapiano styles.
+- `src/engine/grooves.ts`: comp, bass line and drum patterns for the City Pop, Koto, Amapiano and Afrobeat styles.
 - `src/engine/instruments.ts`: synth voices.
 - `src/engine/samples.ts`: generated drum kits, plucks, ambience loops and IRs.
 - `src/engine/render.ts`: renders one song with an OfflineAudioContext.
