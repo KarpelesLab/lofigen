@@ -3,6 +3,8 @@ import { compose, type DrumKind, type NoteEv, type Score } from './composer'
 import { Instruments, type InstId } from './instruments'
 import { crushCurve, getIR, getKit, tanhCurve } from './samples'
 import type { SongPlan } from './types'
+import { integratedLoudness } from './loudness'
+import { STYLE_MAP } from './styles'
 
 const DRUM_GAIN: Record<DrumKind, number> = {
   kick: 1, snare: 0.72, rim: 0.45, hat: 0.3, ohat: 0.26, shaker: 0.14, ride: 0.26, brush: 0.35, perc: 0.45,
@@ -26,7 +28,9 @@ export interface RenderedSong {
 }
 
 /** target RMS of a rendered song before the master chain (~ -18 dBFS) */
-const TARGET_RMS = 0.125
+/** integrated loudness target of the raw song (before the master chain), LUFS */
+const TARGET_LUFS = -12.5
+const CHILL_OFFSET = -1
 
 export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw?: boolean } = {}): Promise<RenderedSong> {
   const score = compose(plan)
@@ -316,13 +320,13 @@ function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
     }
   }
 
-  // loudness normalisation over the musical part
+  // loudness normalisation (BS.1770, K-weighted & gated) over the musical part
   const end = Math.min(chans[0].length, Math.floor(plan.musicLen * sr))
-  let s = 0
-  for (const ch of chans) for (let i = 0; i < end; i++) s += ch[i] * ch[i]
-  const rms = Math.sqrt(s / (2 * Math.max(1, end)))
-  if (rms > 1e-6) {
-    const gn = TARGET_RMS / rms
+  const lufs = integratedLoudness(chans, sr, 0, end)
+  if (Number.isFinite(lufs)) {
+    const target = TARGET_LUFS + (STYLE_MAP[plan.style]?.group === 'chill' ? CHILL_OFFSET : 0)
+    const db = Math.max(-9, Math.min(9, target - lufs))
+    const gn = 10 ** (db / 20)
     for (const ch of chans) for (let i = 0; i < ch.length; i++) ch[i] *= gn
   }
   // fade the very end of the tail to zero
