@@ -19,6 +19,8 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **Ratings that steer the radio:** 👍/👎 the playing song (or anything in the history) and upcoming songs quietly lean toward the styles, instruments, tempo and energy you liked. 👎 on the playing song also skips it. Your taste is kept in the browser until you hit *reset taste*.
 - **Time-of-day drift (opt-in):** the live radio slides from upbeat in the morning to dusky in the evening to sleepy late at night, following your local clock.
 - Taste and drift only steer the live radio: downloads, share links and the CLI plan the same songs for a seed as without them.
+- **Jam pad:** live performance effects on whatever is playing, locked to the song's beat grid: kill (cut to the lows), high-pass riser and low-pass fall sweeps over 1–8 bars, breakdown (low-pass plus extra reverb), ⅛ and 1/16 beat repeat, and a tape stop. Effects start on the next beat and slam back on the next downbeat. Tap a pad for the default length, hold it to keep the effect going, or latch it. Keys: `K` `R` `F` `B` `S` `D` `T`.
+- **Background playback:** on phones the output goes through a hidden `<audio>` element (a real media session, with lock-screen title, artwork, position and play/pause/next). While the tab is hidden the player renders further ahead, so throttled timers can't starve the queue.
 - **More like this:** pin a song you like and the radio keeps writing new songs with the same instruments, groove and sound.
 - **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.

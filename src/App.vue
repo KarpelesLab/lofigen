@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import ExportPanel from './components/ExportPanel.vue'
 import ScenePanel from './components/ScenePanel.vue'
 import Thumbs from './components/Thumbs.vue'
+import JamPad from './components/JamPad.vue'
 import Slider from './components/Slider.vue'
 import ShareCard from './components/ShareCard.vue'
 import Timeline from './components/Timeline.vue'
@@ -74,11 +75,9 @@ function likeThis() {
 const hue = computed(() => SCENE_MAP[sceneActive() ?? '']?.hue ?? plan.value?.hue ?? 28)
 watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
 
-// media session (lock screen / hardware keys)
+// lock-screen metadata and media keys are handled by the player (engine/background.ts)
 watch(plan, (p) => {
-  if (!p || !('mediaSession' in navigator)) return
-  navigator.mediaSession.metadata = new MediaMetadata({ title: p.title, artist: 'lofigen', album: p.styleName })
-  document.title = `${p.title} · lofigen`
+  if (p) document.title = `${p.title} · lofigen`
 })
 
 async function toggle() {
@@ -227,11 +226,6 @@ onMounted(() => {
     sleepTick()
   }, 250)
   window.addEventListener('keydown', onKey)
-  if ('mediaSession' in navigator) {
-    navigator.mediaSession.setActionHandler('play', () => player.play())
-    navigator.mediaSession.setActionHandler('pause', () => player.pause())
-    navigator.mediaSession.setActionHandler('nexttrack', () => player.skip())
-  }
 })
 onBeforeUnmount(() => {
   clearInterval(tick)
@@ -307,6 +301,7 @@ onBeforeUnmount(() => {
           <button class="btn ghost" title="Restart the radio with a new seed" @click="newSeed">new seed</button>
           <span class="seedlbl mono" title="Seed: share it to get the same songs">#{{ player.seed }}</span>
         </div>
+        <JamPad :player="player" :playing="ui.state === 'playing'" />
         <p v-if="ui.pinned" class="next pinned">♥ playing variations of <em>{{ ui.pinned.title }}</em> · <a href="#" @click.prevent="player.pin(null)">back to the playlist</a></p>
         <p v-if="ui.upNext" class="next">up next · <em>{{ ui.upNext.title }}</em> <span>({{ ui.upNext.styleName }})</span></p>
         <p v-else-if="ui.state === 'playing'" class="next">composing the next song…</p>

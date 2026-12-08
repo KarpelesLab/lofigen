@@ -1,6 +1,7 @@
 // Endless live player: renders songs ahead of time and schedules them gaplessly
 // on a realtime AudioContext through the (live-tweakable) master chain.
-import { Master } from './fx'
+import { MediaSessionSync, OutputRoute } from './background'
+import { Master, type JamStage } from './fx'
 import { GAP, nextStart, planSong } from './planner'
 import { renderSong } from './render'
 import type { FxSettings, GenSettings, Section, SongPlan } from './types'
@@ -27,6 +28,44 @@ export interface NowPlaying {
   section: Section | null
 }
 
+/** live performance effects on the jam pad */
+export type JamKind = 'kill' | 'riser' | 'fall' | 'breakdown' | 'repeat8' | 'repeat16' | 'tape'
+export type JamStatus = Partial<Record<JamKind, 'armed' | 'on'>>
+
+interface JamSlot {
+  id: number
+  kind: JamKind
+  /** context time the effect kicks in */
+  t0: number
+  /** context time of the press (tap vs hold) */
+  pressed: number
+  /** where a tap ends */
+  tapEnd: number
+  /** earliest sensible end */
+  minEnd: number
+  /** grid a held effect is released on */
+  unit: 'beat' | 'bar'
+  end: number | null
+}
+
+const JAM_STAGE: Record<JamKind, JamStage> = {
+  kill: 'filter',
+  riser: 'filter',
+  fall: 'filter',
+  breakdown: 'filter',
+  repeat8: 'repeat',
+  repeat16: 'repeat',
+  tape: 'tape',
+}
+/** scheduling headroom for jam moves (s) */
+const LEAD = 0.05
+/** a press shorter than this is a tap: the effect runs its default length */
+const TAP = 0.35
+/** while the page is hidden, keep at least this much audio queued (timers get throttled) */
+const HIDDEN_AHEAD = 240
+
+const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
 export class LivePlayer {
   ctx: AudioContext | null = null
   analyser: AnalyserNode | null = null
@@ -37,6 +76,8 @@ export class LivePlayer {
   error: string | null = null
 
   private master: Master | null = null
+  private route: OutputRoute | null = null
+  private session = new MediaSessionSync()
   private gen: GenSettings
   private fx: FxSettings
   private version = 0
@@ -52,6 +93,26 @@ export class LivePlayer {
     this.gen = gen
     this.fx = fx
     this.seed = seed
+    this.session.setHandlers({
+      play: () => this.play(),
+      pause: () => this.pause(),
+      next: () => this.skip(),
+      stop: () => this.pause(),
+    })
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        // hidden: queue more audio; visible again: recover from an OS interruption
+        if (!hidden()) this.revive()
+        this.pump()
+        this.changed()
+      })
+    }
+  }
+
+  private changed() {
+    const np = this.state === 'stopped' ? null : this.nowPlaying()
+    this.session.update(np?.plan ?? null, np?.elapsed ?? 0, this.state === 'playing')
+    this.onChange()
   }
 
   private ensureCtx() {
@@ -62,33 +123,56 @@ export class LivePlayer {
     this.analyser = ctx.createAnalyser()
     this.analyser.fftSize = 2048
     this.analyser.smoothingTimeConstant = 0.82
-    this.master.output.connect(this.analyser).connect(ctx.destination)
+    this.master.output.connect(this.analyser)
+    this.route = new OutputRoute(ctx, this.analyser)
+    // iOS "interrupted" (call, Siri, lock without a media session): resume when allowed
+    ctx.onstatechange = () => {
+      if (this.state === 'playing' && ctx.state !== 'running') this.revive()
+    }
     return ctx
+  }
+
+  /** the OS suspended the context behind our back: try to get it running again */
+  private revive() {
+    const ctx = this.ctx
+    if (!ctx || this.state !== 'playing' || ctx.state === 'running' || ctx.state === 'closed') return
+    this.route?.start()
+    ctx.resume().catch(() => {})
   }
 
   async play() {
     const ctx = this.ensureCtx()
+    // must happen synchronously inside the user gesture
+    this.route?.start()
     if (this.fading) this.cancelFade()
     if (this.state === 'paused') {
-      await ctx.resume()
       this.state = 'playing'
-      this.onChange()
+      await ctx.resume()
+      this.changed()
       return
     }
     if (this.state !== 'stopped') return
     this.state = 'loading'
     this.error = null
-    this.onChange()
+    this.changed()
     await ctx.resume()
-    if (this.watchdog === null) this.watchdog = window.setInterval(() => this.pump(), 2000)
+    if (this.watchdog === null) this.watchdog = window.setInterval(() => this.tick(), 2000)
     this.pump()
+  }
+
+  private tick() {
+    this.revive()
+    this.pump()
+    this.changed()
   }
 
   async pause() {
     if (!this.ctx || this.state !== 'playing') return
-    await this.ctx.suspend()
+    // flip the state first so onstatechange doesn't fight the suspend
     this.state = 'paused'
-    this.onChange()
+    this.route?.pause()
+    await this.ctx.suspend()
+    this.changed()
   }
 
   private fading = false
@@ -127,11 +211,14 @@ export class LivePlayer {
       }
     }
     this.queue = []
+    this.jams = {}
+    this.master?.jam?.reset()
     this.state = 'stopped'
     if (this.watchdog !== null) clearInterval(this.watchdog)
     this.watchdog = null
+    this.route?.pause()
     this.ctx?.suspend()
-    this.onChange()
+    this.changed()
   }
 
   /** restart the endless stream from a given seed */
@@ -142,7 +229,7 @@ export class LivePlayer {
     this.index = 0
     this.history = []
     if (was === 'playing' || was === 'loading') this.play()
-    this.onChange()
+    this.changed()
   }
 
   skip() {
@@ -160,8 +247,10 @@ export class LivePlayer {
       cur.nextAt = now + 0.9
       cur.skipped = true
     }
-    // pull the upcoming song forward (or drop it if it was already rendered with old settings)
+    // pull the upcoming songs forward (or drop them if they were rendered with old settings)
     const up = this.queue.filter((q) => q.start > now)
+    let prev: Scheduled | null = null
+    let stale = false
     for (const q of up) {
       try {
         q.src.stop()
@@ -169,13 +258,23 @@ export class LivePlayer {
         /* ignore */
       }
       this.queue.splice(this.queue.indexOf(q), 1)
-      if (q.version === this.version) this.schedule(q.plan, q.buffer, now + 0.9, q.version)
-      else this.index = Math.min(this.index, q.plan.index)
+      // once one song is stale, everything after it has to be re-planned too
+      stale ||= q.version !== this.version
+      if (!stale) {
+        prev = this.schedule(q.plan, q.buffer, prev ? nextStart(prev.start, prev.plan, q.plan) : now + 0.9, q.version)
+      } else {
+        this.index = Math.min(this.index, q.plan.index)
+        this.history = this.history.filter((h) => h !== q.plan)
+      }
     }
-    if (!up.length) this.skipTo = now + 0.9
-    if (this.state === 'paused') this.ctx?.resume().then(() => ((this.state = 'playing'), this.onChange()))
+    if (!prev) this.skipTo = now + 0.9
+    if (this.state === 'paused') {
+      this.state = 'playing'
+      this.route?.start()
+      ctx.resume().then(() => this.changed())
+    }
     this.pump()
-    this.onChange()
+    this.changed()
   }
 
   setFx(fx: FxSettings) {
@@ -187,7 +286,7 @@ export class LivePlayer {
   pin(plan: SongPlan | null) {
     this.pinned = plan
     this.setGen(this.gen)
-    this.onChange()
+    this.changed()
   }
 
   /** new generation settings: songs that haven't started yet get re-rendered */
@@ -233,7 +332,7 @@ export class LivePlayer {
     return { plan: cur.plan, elapsed, section }
   }
 
-  private schedule(plan: SongPlan, buffer: AudioBuffer, start: number, version: number) {
+  private schedule(plan: SongPlan, buffer: AudioBuffer, start: number, version: number): Scheduled {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
     src.buffer = buffer
@@ -243,13 +342,25 @@ export class LivePlayer {
     src.onended = () => {
       gain.disconnect()
       this.pump()
-      this.onChange()
+      this.changed()
     }
     this.master!.setTempo(plan.bpm, start)
     const item: Scheduled = { plan, buffer, src, gain, start, nextAt: start + plan.musicLen + GAP, version }
     this.queue.push(item)
     if (!this.history.includes(plan)) this.history.push(plan)
     if (this.history.length > 50) this.history.shift()
+    // lock-screen metadata flips when the song actually starts
+    setTimeout(() => this.changed(), Math.max(0, start - ctx.currentTime) * 1000 + 60)
+    return item
+  }
+
+  /** is enough audio queued? One song ahead normally; while hidden, minutes of it */
+  private enoughQueued(now: number) {
+    const upcoming = this.queue.filter((q) => q.start > now)
+    if (!upcoming.length) return false
+    if (!hidden() || upcoming.length >= 2) return true
+    const last = upcoming[upcoming.length - 1]
+    return last.start + last.plan.musicLen > now + HIDDEN_AHEAD
   }
 
   private async pump() {
@@ -260,8 +371,7 @@ export class LivePlayer {
         const ctx = this.ctx
         const now = ctx.currentTime
         this.queue = this.queue.filter((q) => q.start + q.buffer.duration > now - 0.5)
-        const upcoming = this.queue.filter((q) => q.start > now)
-        if (upcoming.length >= 1) break
+        if (this.enoughQueued(now)) break
         const last = this.queue[this.queue.length - 1]
         const prevPlan = last?.plan ?? this.history[this.history.length - 1]
         const version = this.version
@@ -270,7 +380,7 @@ export class LivePlayer {
           : planSong(this.seed, this.index, this.gen, { prev: prevPlan })
         const t0 = performance.now()
         const { buffer } = await renderSong(plan, ctx.sampleRate)
-        console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms`)
+        console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms${hidden() ? ' (hidden)' : ''}`)
         if ((this.state as PlayerState) === 'stopped') break
         if (version !== this.version) continue // settings changed while rendering
         this.index = plan.index + 1
@@ -284,7 +394,7 @@ export class LivePlayer {
         start = Math.max(start, n2 + 0.12)
         this.schedule(plan, buffer, start, version)
         if (this.state === 'loading') this.state = 'playing'
-        this.onChange()
+        this.changed()
       }
     } catch (e) {
       console.error(e)
@@ -293,5 +403,108 @@ export class LivePlayer {
     } finally {
       this.busy = false
     }
+  }
+
+  // ---- jam pad -------------------------------------------------------------
+
+  private jams: Partial<Record<JamStage, JamSlot>> = {}
+  private jamId = 0
+
+  /** the song whose grid applies at context time t */
+  private songAt(t: number): Scheduled | null {
+    let s: Scheduled | null = null
+    for (const q of this.queue) if (q.start <= t + 1e-6) s = q
+    return s ?? this.queue.find((q) => q.start > t) ?? null
+  }
+
+  private unit(t: number, u: 'beat' | 'bar') {
+    const p = this.songAt(t)?.plan
+    return p ? (u === 'bar' ? p.bar : p.beat) : 0.5
+  }
+
+  /** first beat / downbeat at or after t, on the grid of whichever song plays then */
+  private quant(t: number, u: 'beat' | 'bar'): number {
+    const s = this.songAt(t)
+    if (!s) return t
+    const step = u === 'bar' ? s.plan.bar : s.plan.beat
+    const g = t <= s.start ? s.start : s.start + Math.ceil((t - s.start) / step - 1e-6) * step
+    const nxt = this.queue.find((q) => q.start > s.start + 1e-6)
+    if (nxt && g > nxt.start + 1e-6) return this.quant(Math.max(t, nxt.start), u)
+    return g
+  }
+
+  /**
+   * hit a jam pad. It starts on the next beat; release with jamRelease: a quick
+   * tap runs the effect for its musical length, a hold lasts until release and
+   * then lets go on the next beat / downbeat. Returns null if nothing plays.
+   */
+  jamPress(kind: JamKind, opts: { bars?: number } = {}): number | null {
+    const ctx = this.ctx
+    const jam = this.master?.jam
+    if (!ctx || !jam || this.state !== 'playing' || !this.queue.length) return null
+    const now = ctx.currentTime
+    const stage = JAM_STAGE[kind]
+    const bars = Math.max(1, opts.bars ?? 2)
+    const beatT = this.quant(now + LEAD, 'beat')
+    const beat = this.unit(beatT, 'beat')
+    const bar = this.unit(beatT, 'bar')
+    let t0 = beatT
+    let tapEnd: number
+    let minEnd = t0 + beat
+    let unit: 'beat' | 'bar' = 'bar'
+    if (kind === 'kill') {
+      tapEnd = this.quant(t0 + bar, 'bar')
+      jam.filter('kill', t0, t0)
+    } else if (kind === 'riser' || kind === 'fall' || kind === 'breakdown') {
+      tapEnd = this.quant(t0 + bars * bar - beat / 2, 'bar')
+      jam.filter(kind, t0, kind === 'breakdown' ? t0 + beat : tapEnd)
+    } else if (kind === 'tape') {
+      const spin = Math.min(1.8, Math.max(0.7, 2 * beat))
+      minEnd = t0 + spin + 0.05
+      tapEnd = this.quant(minEnd, 'bar')
+      jam.tapeStop(t0, spin)
+    } else {
+      // repeat the slice starting on the beat: let it play once, then loop it
+      const slice = beat / (kind === 'repeat8' ? 2 : 4)
+      jam.prepare('repeat')
+      t0 = beatT + slice
+      tapEnd = beatT + 2 * beat
+      minEnd = t0 + slice
+      unit = 'beat'
+      jam.repeat(t0, slice)
+    }
+    const id = ++this.jamId
+    this.jams[stage] = { id, kind, t0, pressed: now, tapEnd, minEnd, unit, end: null }
+    return id
+  }
+
+  /** let go of a pad; `as` forces tap or hold behaviour (latched pads) */
+  jamRelease(id: number, as?: 'tap' | 'hold') {
+    const ctx = this.ctx
+    const jam = this.master?.jam
+    if (!ctx || !jam) return
+    const slot = Object.values(this.jams).find((s) => s.id === id)
+    if (!slot || slot.end !== null) return
+    const now = ctx.currentTime
+    const tap = as ? as === 'tap' : now - slot.pressed < TAP
+    let end = tap ? slot.tapEnd : this.quant(Math.max(now + LEAD, slot.minEnd), slot.unit)
+    end = Math.max(end, slot.minEnd, now + LEAD)
+    slot.end = end
+    const stage = JAM_STAGE[slot.kind]
+    if (stage === 'filter') jam.filterEnd(end)
+    else if (stage === 'repeat') jam.repeatEnd(end)
+    else jam.tapeEnd(end)
+  }
+
+  /** which pads are armed (waiting for the grid) or sounding */
+  jamStatus(): JamStatus {
+    const now = this.ctx?.currentTime ?? 0
+    const out: JamStatus = {}
+    if (this.state !== 'playing' && this.state !== 'paused') return out
+    for (const s of Object.values(this.jams)) {
+      if (s.end !== null && now >= s.end) continue
+      out[s.kind] = now < s.t0 ? 'armed' : 'on'
+    }
+    return out
   }
 }
