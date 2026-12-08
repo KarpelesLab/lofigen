@@ -34,6 +34,96 @@ const VOWELS: { f: [number, number, number]; a: [number, number, number] }[] = [
 ]
 
 const PULSE: Record<string, number> = { pulse50: 0.5, pulse25: 0.25, pulse12: 0.125 }
+
+// ------------------------------------------------------------ keys & pads tables (kp*)
+/** Hammond drawbars (16' 5⅓' 8' 4' 2⅔' 2' 1⅗' 1⅓' 1', 0..8) as harmonics of f/2 */
+const kpDrawbars = (bars: number[]) => {
+  const h = new Array(16).fill(0)
+  ;[1, 3, 2, 4, 6, 8, 10, 12, 16].forEach((n, i) => (h[n - 1] = bars[i] ? 10 ** ((bars[i] - 8) * 0.15) : 0))
+  return h
+}
+/** organ registrations: drawbars, percussion harmonic (0 = off) */
+const KP_ORGAN: [bars: number[], perc: number, gain: number][] = [
+  [[8, 8, 8, 0, 0, 0, 0, 0, 0], 3, 1.3], // jazz trio, 3rd percussion
+  [[6, 8, 8, 6, 0, 0, 0, 0, 0], 0, 1.5], // soft ballad
+  [[8, 8, 8, 8, 0, 0, 0, 0, 8], 2, 1.6], // gospel, 2nd percussion
+  [[8, 3, 8, 6, 0, 4, 0, 0, 3], 0, 1.21], // rock / "green onions"-ish
+  [[0, 0, 8, 8, 0, 0, 0, 0, 0], 3, 1.12], // reggae bubble: 8' + 4', percussive
+]
+/**
+ * additive tables. Always peak-normalized: node-web-audio-api ignores
+ * disableNormalization, so relative levels live inside one table, never across tables.
+ */
+const kpPianoHi = [0, 0, 0, 0.2, 0.13, 0.09, 0.065, 0.045, 0.032, 0.02, 0.014, 0.01]
+const KP_WAVES: Record<string, number[]> = {
+  // piano: one string of the pair carries only the low partials, the other the full
+  // spectrum (played sharp, so its upper partials sit above the harmonic series)
+  pianoLo: [1, 0.5, 0.3],
+  pianoFull: kpPianoHi.map((a, i) => a + ([1, 0.5, 0.3][i] ?? 0)),
+  pianoFullSoft: kpPianoHi.map((a, i) => a * 0.35 + ([1, 0.5, 0.3][i] ?? 0)),
+  pianoFullHard: kpPianoHi.map((a, i) => a * 1.6 + ([1, 0.5, 0.3][i] ?? 0)),
+  // warm pad recipes: odd-heavy glass with a soft octave; hollow reed on a sub-octave (built on f/2)
+  glass: [1, 0.25, 0.28, 0, 0.1, 0, 0.04],
+  hollowSub: [0.4, 1, 0.045, 0.08, 0.016, 0.35, 0, 0.04, 0, 0.16, 0, 0, 0, 0.07],
+  // juno: a sawtooth on f plus a square sub-octave at 0.35 (built on f/2)
+  sawSub: Array.from({ length: 40 }, (_, i) => (i % 2 ? 1 : 0.35) / (i + 1)),
+  // string machine: 8' + 4' sawtooths in one table
+  machine: Array.from({ length: 32 }, (_, i) => (i % 2 ? 2 : 1) / (i + 1)),
+}
+for (const [i, [bars]] of KP_ORGAN.entries()) KP_WAVES[`organ:${i}`] = kpDrawbars(bars)
+// formants for the choir pad, a little lower and wider than the solo vox
+const KP_CHOIR: { f: [number, number, number]; a: [number, number, number] }[] = [
+  { f: [720, 1100, 2700], a: [1, 0.55, 0.14] }, // aah
+  { f: [420, 780, 2650], a: [1, 0.3, 0.08] }, // ooh
+]
+
+/** short excitation transients, generated once per sample rate */
+const KP_HITS = new Map<string, Float32Array>()
+type KpHit = 'hammer' | 'click' | 'thump' | 'ping' | 'pingLong' | 'perc'
+/** ping / pingLong / perc: decaying 1 kHz sines (tau 80 / 200 / 250 ms), pitched with playbackRate (which also shortens them) */
+function kpHitData(kind: KpHit, sr: number, level = 1): Float32Array {
+  const key = `${kind}${sr}@${level}`
+  let d = KP_HITS.get(key)
+  if (d) return d
+  if (level !== 1) {
+    d = kpHitData(kind, sr).map((x) => x * level)
+    KP_HITS.set(key, d)
+    return d
+  }
+  d = new Float32Array(Math.floor(sr * { click: 0.015, hammer: 0.08, thump: 0.08, ping: 0.6, pingLong: 1.2, perc: 1.5 }[kind]))
+  let s = kind.length * 7919 + 17
+  let lp = 0
+  let prev = 0
+  const a = (fc: number) => 1 - Math.exp((-2 * Math.PI * fc) / sr)
+  const aH = a(2800)
+  const aT = a(700)
+  let pk = 0
+  for (let i = 0; i < d.length; i++) {
+    s = (Math.imul(s, 1103515245) + 12345) >>> 0
+    const n = s / 2147483648 - 1
+    const tt = i / sr
+    if (kind === 'hammer') {
+      // felt on steel: a dull knock plus a brief noisy contact
+      lp += (n - lp) * aH
+      d[i] = lp * Math.exp(-tt / 0.004) * 2.5 + Math.sin(2 * Math.PI * 105 * tt) * Math.exp(-tt / 0.018) * 0.5
+    } else if (kind === 'ping' || kind === 'pingLong' || kind === 'perc') {
+      d[i] = Math.sin(2 * Math.PI * 1000 * tt) * Math.exp(-tt / { ping: 0.08, pingLong: 0.2, perc: 0.25 }[kind])
+    } else if (kind === 'click') {
+      d[i] = (n - prev) * Math.exp(-tt / 0.0012)
+      prev = n
+    } else {
+      lp += (n - lp) * aT
+      d[i] = lp * Math.exp(-tt / 0.006) * 3 + Math.sin(2 * Math.PI * 72 * tt) * Math.exp(-tt / 0.014) * 0.6
+    }
+    pk = Math.max(pk, Math.abs(d[i]))
+  }
+  for (let i = 0; i < d.length; i++) d[i] /= pk
+  KP_HITS.set(key, d)
+  return d
+}
+const kpPick = (va: number, n: number) => Math.min(n - 1, Math.floor(va * n))
+const kpCents = (c: number) => 2 ** (c / 1200)
+
 const NEUTRAL: Timbre = { bright: 0.5, decay: 0.5, detune: 0.5, character: 0.5 }
 
 export class Instruments {
@@ -195,77 +285,27 @@ export class Instruments {
     const dt = 2 + 14 * T.detune // detune spread in cents
     switch (inst) {
       case 'rhodes':
-      case 'wurli': {
-        const wurli = inst === 'wurli'
-        const amp = this.gain(0)
-        const dec = (wurli ? 0.9 : m < 60 ? 1.6 : m < 72 ? 1.1 : 0.7) * dk
-        const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 0.5, tau: dec, sus: 0, rel: 0.25 }) + 0.3
-        const car = this.osc('sine', f, t, stop)
-        const mod = this.osc('sine', f * (wurli ? 1 : 1), t, stop)
-        const mg = this.gain(0)
-        const I = (wurli ? 1.2 + 2.2 * v : 0.6 + 1.6 * v) * (m < 72 ? 1 : 0.6) * br
-        mg.gain.setValueAtTime(I * f, t)
-        mg.gain.setTargetAtTime(I * f * (wurli ? 0.25 : 0.12), t, wurli ? 0.2 : 0.35)
-        mod.connect(mg).connect(car.frequency)
-        car.connect(amp).connect(out)
-        if (f * 7 < this.sr * 0.4) {
-          const tg = this.gain(0)
-          tg.gain.setValueAtTime(v * 0.1 * T.character, t)
-          tg.gain.setTargetAtTime(0, t, 0.04)
-          this.osc('sine', f * (wurli ? 5 : 7), t, t + 0.3).connect(tg).connect(out)
-        }
+      case 'wurli':
+        this.kpEP(ev, out, inst === 'wurli')
         break
-      }
-      case 'piano': {
-        const amp = this.gain(0)
-        const off = Math.max(t + d, t + 0.01)
-        const dec = (m < 48 ? 3.2 : m < 60 ? 2.4 : m < 72 ? 1.6 : 0.9) * dk
-        amp.gain.setValueAtTime(0, t)
-        amp.gain.linearRampToValueAtTime(v * 0.45, t + 0.003)
-        amp.gain.setTargetAtTime(v * 0.45 * 0.5, t + 0.003, 0.09)
-        amp.gain.setTargetAtTime(0, t + 0.2, dec)
-        amp.gain.setTargetAtTime(0, off, 0.08)
-        const stop = off + 0.5
-        const lp = this.filter('lowpass', (f * (3 + 6 * v) + 400) * br, 0.5)
-        lp.frequency.setTargetAtTime(f * 1.6 + 300, t, 0.35)
-        this.osc('piano', f, t, stop, -dt * 0.2).connect(lp)
-        this.osc('piano', f, t, stop, dt * 0.25).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'piano':
+        this.kpPiano(ev, out)
         break
-      }
-      case 'guitar': {
-        const src = ctx.createBufferSource()
-        src.buffer = this.buf(`ks${m}`, ksPluck(m, this.sr))
-        const amp = this.gain(0)
-        const off = Math.max(t + d, t + 0.05)
-        amp.gain.setValueAtTime(v * 0.9, t)
-        amp.gain.setTargetAtTime(0, off, 0.07)
-        src.connect(amp).connect(out)
-        src.start(t)
-        src.stop(Math.min(off + 0.5, t + src.buffer.duration))
-        this.curEnd = Math.max(this.curEnd, off + 0.5)
+      case 'guitar':
+        this.kpGuitar(ev, out)
         break
-      }
       case 'vibes':
-        this.sineStack(out, t, d, f, v * 0.5, [[1, 1, 2.2 * dk], [4, 0.25 * br, 0.25], [10, 0.06 * br, 0.05]], 0.6)
+        this.kpVibes(ev, out)
         break
       case 'musicbox':
-        this.sineStack(out, t, Math.max(d, 1.2), f, v * 0.45, [[1, 1, 1.0 * dk], [3, 0.3 * br, 0.3], [5.9, 0.12 * br, 0.08]], 0.4)
+        this.kpMusicbox(ev, out)
         break
       case 'bell':
         this.lbBell(ev, out)
         break
-      case 'synthkeys': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.012, peak: v * 0.3, tau: 0.35, sus: 0.5, rel: 0.3 })
-        const lp = this.filter('lowpass', (2500 + 3000 * v) * br, 1)
-        lp.frequency.setTargetAtTime((700 + f) * br, t, 0.4 * dk)
-        const wt = T.character < 0.4 ? 'sawtooth' : T.character < 0.75 ? 'pulse25' : 'triangle'
-        this.osc(wt, f, t, stop, -dt).connect(lp)
-        this.osc(wt, f, t, stop, dt).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'synthkeys':
+        this.kpSynthkeys(ev, out)
         break
-      }
       case 'flute':
         this.lbFlute(ev, out)
         break
@@ -291,84 +331,33 @@ export class Instruments {
       // ---- pads
       case 'pad:warm':
       case 'pad:strings':
-      case 'pad:choir': {
-        const kind = inst.slice(4)
-        const amp = this.gain(0)
-        const a = (kind === 'strings' ? 0.5 : kind === 'choir' ? 1.2 : 0.9) * dk
-        const off = Math.max(t + d, t + a)
-        amp.gain.setValueAtTime(0, t)
-        amp.gain.linearRampToValueAtTime(v * 0.12, t + a)
-        amp.gain.setTargetAtTime(0, off, 0.45)
-        const stop = off + 2.2
-        const lp = this.filter('lowpass', (kind === 'choir' ? 1000 : kind === 'strings' ? 1600 : 1900) * br, kind === 'choir' ? 2 : 0.6)
-        const type = kind === 'warm' ? 'pad' : kind === 'strings' ? 'sawtooth' : 'triangle'
-        for (const det of [-dt * 0.7, 0, dt * 0.8]) this.osc(type, f, t, stop, det).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'pad:choir':
+        this.kpPad(inst.slice(4), ev, out)
         break
-      }
       // ---- new keys
-      case 'distguitar': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 0.35, tau: 1.2 * dk, sus: 0.6, rel: 0.06 })
-        const lp = this.filter('lowpass', Math.min(f * 8 * br, 4500), 0.7)
-        this.osc('sawtooth', f, t, stop, -dt * 0.4).connect(lp)
-        this.osc(T.character > 0.5 ? 'square' : 'sawtooth', f, t, stop, dt * 0.4).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'distguitar':
+        this.kpDistguitar(ev, out)
         break
-      }
-      case 'organ': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.006, peak: v * 0.32, tau: 3, sus: 0.95, rel: 0.05 })
-        const reg = T.character < 0.33 ? 'organ1' : T.character < 0.66 ? 'organ2' : 'organ3'
-        this.osc(reg, f, t, stop, -dt * 0.15).connect(amp)
-        const click = this.gain(0)
-        click.gain.setValueAtTime(v * 0.08 * br, t)
-        click.gain.setTargetAtTime(0, t, 0.004)
-        this.osc('sine', f * 4, t, t + 0.04).connect(click).connect(out)
-        amp.connect(out)
+      case 'organ':
+        this.kpOrgan(ev, out)
         break
-      }
-      case 'clav': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.4, tau: 0.3 * dk, sus: 0.25, rel: 0.025 })
-        const hp = this.filter('highpass', 220, 0.7)
-        const lp = this.filter('lowpass', f * 10 * br, 2)
-        lp.frequency.setTargetAtTime(f * 3 * br, t, 0.07)
-        this.osc(T.character > 0.5 ? 'pulse25' : 'pulse12', f, t, stop).connect(hp).connect(lp).connect(amp).connect(out)
+      case 'clav':
+        this.kpClav(ev, out)
         break
-      }
-      case 'stab': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.32, tau: 0.18 * dk, sus: 0.15, rel: 0.06 })
-        const lp = this.filter('lowpass', (900 + 5000 * v) * br, 2 + 4 * T.character)
-        lp.frequency.setTargetAtTime(450 * br, t, 0.1 * dk)
-        this.osc('sawtooth', f, t, stop, -dt).connect(lp)
-        this.osc('sawtooth', f, t, stop, dt).connect(lp)
-        this.osc('square', f / 2, t, stop).connect(this.gain(0.4)).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'stab':
+        this.kpStab(ev, out)
         break
-      }
-      case 'pluck': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, Math.min(d, 0.4), { a: 0.002, peak: v * 0.42, tau: 0.12 + 0.4 * T.decay, sus: 0, rel: 0.15 })
-        const lp = this.filter('lowpass', f * (4 + 8 * T.bright), 1 + 3 * T.character)
-        lp.frequency.setTargetAtTime(f * 1.2, t, 0.05 + 0.12 * T.decay)
-        this.osc('sawtooth', f, t, stop, -dt * 0.5).connect(lp)
-        this.osc('sawtooth', f, t, stop, dt * 0.5).connect(lp)
-        lp.connect(amp).connect(out)
+      case 'pluck':
+        this.kpPluck(ev, out)
         break
-      }
-      case 'chip': {
-        const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.001, peak: v * 0.22, tau: 0.25 + 1.5 * T.decay, sus: 0.5, rel: 0.02 })
-        this.osc(T.character > 0.5 ? 'pulse50' : 'pulse25', f, t, stop).connect(amp).connect(out)
+      case 'chip':
+        this.kpChip(ev, out)
         break
-      }
       case 'harp':
-        this.sineStack(out, t, Math.max(d, 1.5), f, v * 0.5, [[1, 1, 1.5 * dk], [2, 0.35 * br, 0.5], [3, 0.15 * br, 0.2], [4.02, 0.06 * br, 0.1]], 0.8)
+        this.kpHarp(ev, out)
         break
       case 'marimba':
-        this.sineStack(out, t, Math.max(d, 0.4), f, v * 0.6, [[1, 1, 0.35 * dk], [3.93, 0.3 * br, 0.06], [9.2, 0.08 * br, 0.02]], 0.2)
+        this.kpMarimba(ev, out)
         break
       case 'kalimba':
         this.lbKalimba(ev, out)
@@ -415,14 +404,16 @@ export class Instruments {
       case 'epiano': {
         // DX-style FM electric piano: a soft 1:1 body plus a 14:1 "tine" ding,
         // on two slightly detuned carriers (built-in chorus shimmer)
+        // variants: 0 classic, 1 glassy (more tine, less body bark), 2 warm (round body, soft tine)
+        const k = kpPick(T.variant ?? 0.5, 3)
         const amp = this.gain(0)
-        const dec = (m < 60 ? 1.5 : m < 72 ? 1.0 : 0.65) * dk
-        const stop = this.env(amp.gain, t, d, { a: 0.003, peak: v * 0.36, tau: dec, sus: 0, rel: 0.3 }) + 0.2
-        const c1 = this.osc('sine', f, t, stop, -dt * 0.35)
-        const c2 = this.osc('sine', f, t, stop, dt * 0.35)
+        const dec = (m < 60 ? 1.5 : m < 72 ? 1.0 : 0.65) * dk * [1, 0.85, 1.2][k]
+        const stop = this.env(amp.gain, t, d, { a: 0.003, peak: v * 0.36 * [1, 1.19, 0.89][k], tau: dec, sus: 0, rel: 0.3 }) + 0.2
+        const c1 = this.osc('sine', f * kpCents(-dt * 0.35), t, stop)
+        const c2 = this.osc('sine', f * kpCents(dt * 0.35), t, stop)
         const mb = this.osc('sine', f, t, stop)
         const mbg = this.gain(0)
-        const I = (0.5 + 1.1 * v) * br
+        const I = (0.4 + 1.4 * v * v) * br * [1, 0.75, 1.3][k]
         mbg.gain.setValueAtTime(I * f, t)
         mbg.gain.setTargetAtTime(I * f * 0.15, t, 0.3)
         mb.connect(mbg).connect(c1.frequency)
@@ -430,8 +421,8 @@ export class Instruments {
           const mt = this.osc('sine', f * 14, t, t + 0.5)
           const mtg = this.gain(0)
           // index ~1-2.5 at the strike: strong 13f/15f sidebands that die in ~50 ms
-          mtg.gain.setValueAtTime(f * 14 * (0.5 + 1.1 * v) * br * (m < 72 ? 1 : 0.5) * (0.6 + 0.8 * T.character), t)
-          mtg.gain.setTargetAtTime(0, t, 0.05)
+          mtg.gain.setValueAtTime(f * 14 * (0.5 + 1.1 * v) * br * (m < 72 ? 1 : 0.5) * (0.6 + 0.8 * T.character) * [1, 1.5, 0.55][k], t)
+          mtg.gain.setTargetAtTime(0, t, [0.05, 0.07, 0.04][k])
           mt.connect(mtg).connect(c2.frequency)
         }
         c1.connect(amp)
@@ -448,8 +439,10 @@ export class Instruments {
         amp.gain.setValueAtTime(0, t)
         amp.gain.linearRampToValueAtTime(v * 1.1, t + 0.002)
         amp.gain.setTargetAtTime(0, off, 0.03)
-        const hp = this.filter('highpass', 200, 0.7)
-        const lp = this.filter('lowpass', 3500 + 3500 * T.bright, 0.8)
+        // pickup: 0 neck (round), 1 middle, 2 bridge (thin, bright); harder picking is brighter
+        const pu = kpPick(T.variant ?? 0.5, 3)
+        const hp = this.filter('highpass', [150, 200, 320][pu], 0.7)
+        const lp = this.filter('lowpass', (3500 + 3500 * T.bright) * [0.65, 1, 1.25][pu] * (0.75 + 0.35 * v), 0.8)
         const cents = 4 + 8 * T.detune
         const end = Math.min(off + 0.3, t + buf.duration)
         for (const c of [-cents, cents]) {
@@ -477,8 +470,10 @@ export class Instruments {
         amp.gain.linearRampToValueAtTime(v * 2, t + 0.004)
         amp.gain.setTargetAtTime(0, off, 0.12)
         const end = Math.min(off + 0.6, t + buf.duration)
-        src.playbackRate.setValueAtTime(1.008, t)
-        src.playbackRate.setTargetAtTime(1, t, 0.035)
+        // pitch settle after the tsume (harder per variant), plus a per-note tuning wobble
+        const tun = 2 ** ((Math.sin(m * 12.9898 + (t + this.toff) * 78.233) * 43758.5453 % 1) * 2.5 / 1200)
+        src.playbackRate.setValueAtTime([1.005, 1.008, 1.012][kpPick(T.variant ?? 0.5, 3)] * tun, t)
+        src.playbackRate.setTargetAtTime(tun, t, 0.035)
         if (d > 0.7) {
           const l = this.osc('sine', 4.5, t, end)
           const lg = this.gain(0)
@@ -510,13 +505,15 @@ export class Instruments {
         src.buffer = buf
         const amp = this.gain(0)
         const off = Math.max(t + d, t + 0.03)
-        const choke = (d > 0.25 ? 0.16 : 0.05) * dk + 0.02
+        // variants: pickup tone (neck / middle / bridge) and how hard the palm mutes
+        const mk = kpPick(T.variant ?? 0.5, 3)
+        const choke = (d > 0.25 ? 0.16 : 0.05) * dk * [1.3, 1, 0.8][mk] + 0.02
         amp.gain.setValueAtTime(0, t)
         amp.gain.linearRampToValueAtTime(v * 1.2, t + 0.006)
         amp.gain.setTargetAtTime(0, t + 0.006, choke)
         amp.gain.setTargetAtTime(0, off, 0.02)
         const hp = this.filter('highpass', 220, 0.7)
-        const mid = this.filter('peaking', 1100 + 500 * T.character, 1.4)
+        const mid = this.filter('peaking', [850, 1100, 1450][mk] + 500 * T.character, 1.4)
         mid.gain.value = 5
         const lp = this.filter('lowpass', (2600 + 1800 * T.bright) * Math.min(1, 0.6 + v), 0.9)
         const end = Math.min(off + 0.12, t + choke * 6 + 0.05, t + buf.duration)
@@ -533,8 +530,11 @@ export class Instruments {
         const stop = this.env(amp.gain, t, d, { a: 0.014, peak: v * 0.3, tau: 0.25, sus: 0.7, rel: 0.07 })
         const lp = this.filter('lowpass', f * 1.5, 1.1)
         lp.frequency.setValueAtTime(f * 1.5, t)
-        lp.frequency.linearRampToValueAtTime(Math.min(f * (4 + 3 * T.bright) * (0.75 + 0.4 * v), 9000), t + 0.03)
-        lp.frequency.setTargetAtTime(f * (2.2 + 1.6 * T.bright), t + 0.03, 0.15)
+        // section voicing: 0 trumpet + tenor, 1 trumpet + trombone (darker), 2 bright trumpets
+        const hk = kpPick(T.variant ?? 0.5, 3)
+        const hb = [1, 0.8, 1.2][hk]
+        lp.frequency.linearRampToValueAtTime(Math.min(f * (4 + 3 * T.bright) * (0.75 + 0.4 * v) * hb, 9000), t + 0.03)
+        lp.frequency.setTargetAtTime(f * (2.2 + 1.6 * T.bright) * hb, t + 0.03, 0.15)
         const tpt = this.osc('sawtooth', f, t, stop, -dt * 0.4)
         const ten = this.osc('sawtooth', f, t, stop, dt * 0.4)
         for (const [o, c] of [[tpt, -dt * 0.4], [ten, dt * 0.4]] as const) {
@@ -543,13 +543,485 @@ export class Instruments {
         }
         tpt.connect(lp)
         ten.connect(this.gain(0.8)).connect(lp)
-        this.osc('square', f / 2, t, stop).connect(this.gain(0.18)).connect(lp)
+        this.osc('square', f / 2, t, stop).connect(this.gain([0.18, 0.3, 0.1][hk])).connect(lp)
         lp.connect(amp).connect(out)
         break
       }
       case 'pad:none':
       case 'none':
         break
+    }
+  }
+
+  // ------------------------------------------------------------ keys & pads (kp*)
+  // Each keys/pad voice has a few models picked per song by Timbre.variant, and
+  // per-note humanization derived from the note itself (never Math.random).
+
+  /** deterministic per-note value in [0,1): same note at the same absolute time -> same value */
+  private kpHash(m: number, t: number, salt = 0) {
+    const x = Math.sin(m * 12.9898 + (t + this.toff) * 78.233 + salt * 37.719) * 43758.5453
+    return x - Math.floor(x)
+  }
+
+  private kpNote(ev: NoteEv) {
+    const T = this.tn
+    const h = this.kpHash(ev.m, ev.t)
+    return {
+      t: ev.t, d: ev.d, v: ev.v, m: ev.m, f: mtof(ev.m), T,
+      va: T.variant ?? 0.5,
+      br: 0.55 + 0.9 * T.bright,
+      dk: 0.55 + 0.9 * T.decay,
+      dt: 2 + 14 * T.detune,
+      /** per-note tuning wobble in cents */
+      hd: (h - 0.5) * (1.5 + 3 * T.detune),
+    }
+  }
+
+  private kpWave(name: string): PeriodicWave {
+    const key = `kp:${name}`
+    let w = this.waves.get(key)
+    if (!w) {
+      const h = KP_WAVES[name]
+      const real = new Float32Array(h.length + 1)
+      const imag = new Float32Array(h.length + 1)
+      h.forEach((a, i) => (imag[i + 1] = a))
+      w = this.ctx.createPeriodicWave(real, imag)
+      this.waves.set(key, w)
+    }
+    return w
+  }
+
+  private kpOsc(name: string, f: number, t: number, stop: number, detune = 0) {
+    const o = this.osc('sine', f * kpCents(detune), t, stop)
+    o.setPeriodicWave(this.kpWave(name))
+    return o
+  }
+
+  /** sine LFO whose phase follows absolute time, so every note of a song sees the same rotor / motor */
+  private kpLfo(rate: number, t: number, stop: number) {
+    const B = 16
+    const ph = (((rate * (t + this.toff)) % 1) + 1) % 1
+    const b = Math.round(ph * B) % B
+    const key = `kp:lfo${b}`
+    let w = this.waves.get(key)
+    if (!w) {
+      const a = (2 * Math.PI * b) / B
+      w = this.ctx.createPeriodicWave(Float32Array.of(0, Math.sin(a)), Float32Array.of(0, Math.cos(a)))
+      this.waves.set(key, w)
+    }
+    const o = this.osc('sine', rate, t, stop)
+    o.setPeriodicWave(w)
+    return o
+  }
+
+  /**
+   * one-shot transient (hammer knock, key click, damper thump). The level is baked
+   * into the buffer (use a few fixed levels): nodes are only freed when a render
+   * window ends, so every node per note counts, however short-lived.
+   */
+  private kpHit(kind: KpHit, out: AudioNode, t: number, level: number, rate = 1, end = Infinity) {
+    const src = this.ctx.createBufferSource()
+    src.buffer = this.buf(`kp:${kind}@${level}`, kpHitData(kind, this.sr, level))
+    src.playbackRate.value = rate
+    src.connect(out)
+    src.start(t)
+    if (end < t + src.buffer.duration / rate) src.stop(end)
+    this.curEnd = Math.max(this.curEnd, t + src.buffer.duration / rate + 0.01)
+  }
+
+  /** Rhodes (0 stage, 1 suitcase, 2 bright Dyno/DX-ish) and Wurlitzer (0 mellow 140B, 1 barky 200A) */
+  private kpEP(ev: NoteEv, out: AudioNode, wurli: boolean) {
+    const { t, d, v, m, f, T, va, br, dk, hd } = this.kpNote(ev)
+    const k = kpPick(va, wurli ? 2 : 3)
+    const off = Math.max(t + d, t + 0.01)
+    const vv = v * v
+    const dec = (wurli ? 0.9 : m < 60 ? 1.6 : m < 72 ? 1.1 : 0.7) * dk * (!wurli && k === 1 ? 1.2 : 1)
+    const amp = this.gain(0)
+    const pk = v * (wurli ? [0.68, 0.64][k] : [0.64, 0.56, 0.59][k])
+    amp.gain.setValueAtTime(0, t)
+    amp.gain.linearRampToValueAtTime(pk, t + 0.003)
+    // the strike energy fades fast, the tone bar / reed sustain carries on
+    amp.gain.setTargetAtTime(pk * (wurli ? 0.75 : 0.62), t + 0.003, 0.07)
+    amp.gain.setTargetAtTime(0, Math.min(t + 0.12, off), dec)
+    amp.gain.setTargetAtTime(0, off, 0.07)
+    const stop = off + 0.45
+    const car = this.osc('sine', f * kpCents(hd), t, stop)
+    // 200A: a 1:2 modulator gives the hollow odd-harmonic reed buzz
+    const fm = f * (wurli && k === 1 ? 2 : 1)
+    const mod = this.osc('sine', fm * kpCents(hd), t, stop)
+    const mg = this.gain(0)
+    // bark: the index grows with the square of velocity, so hard hits growl
+    const I = (wurli ? (k ? 0.9 + 3.4 * vv : 0.9 + 2.4 * vv) : [0.35 + 2.4 * vv, 0.3 + 1.8 * vv, 0.5 + 3.0 * vv][k]) * (m < 72 ? 1 : 0.6) * br
+    mg.gain.setValueAtTime(I * fm, t)
+    mg.gain.setTargetAtTime(I * fm * (wurli ? 0.25 : 0.1 + 0.08 * v), t, wurli ? 0.2 : 0.3)
+    mod.connect(mg).connect(car.frequency)
+    car.connect(amp).connect(out)
+    // tine / reed strike: a short bell partial, louder when hit hard
+    const tr = wurli ? 5 : [7, 6, 14][k]
+    if (f * tr < this.sr * 0.4) {
+      // (a pitched one-shot through the amp, which already scales with velocity)
+      const ta = (wurli ? 0.1 : [0.12, 0.06, 0.15][k]) * (0.3 + 1.4 * T.character) * Math.min(1.2, br) * (v > 0.7 ? 1.1 : v < 0.45 ? 0.7 : 0.9)
+      this.kpHit(k === 2 && !wurli ? 'pingLong' : 'ping', amp, t, Math.round((ta / (0.85 * pk / v)) * 50) / 50, (f * tr * kpCents(hd)) / 1000, stop)
+    }
+    // damper felt landing on the tine at key-up
+    if (off - t > 0.1 && v > 0.3) this.kpHit('thump', out, off, k === 1 && !wurli ? 0.04 : 0.028, Math.max(0.6, 0.8 + (m - 48) / 60))
+  }
+
+  /** piano: 0 grand, 1 upright, 2 felt (una corda), 3 tack / honky-tonk */
+  private kpPiano(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, m, f, va, br, dk, dt, hd } = this.kpNote(ev)
+    const k = kpPick(va, 4)
+    const P = [
+      { lp: 1, st: 1, uni: 1, dec: 1, ham: 0.12, hr: 1, a: 0.003, rel: 0.08, hi: 'pianoFull' },
+      { lp: 0.8, st: 1.8, uni: 1.7, dec: 0.72, ham: 0.17, hr: 0.9, a: 0.003, rel: 0.07, hi: 'pianoFull' },
+      { lp: 0.42, st: 0.8, uni: 0.8, dec: 1.1, ham: 0.08, hr: 0.55, a: 0.009, rel: 0.12, hi: 'pianoFullSoft' },
+      { lp: 1.5, st: 2.2, uni: 3.2, dec: 0.6, ham: 0.25, hr: 1.5, a: 0.002, rel: 0.06, hi: 'pianoFullHard' },
+    ][k]
+    const G = 1
+    const off = Math.max(t + d, t + 0.01)
+    // register-dependent decay: long bass strings, short treble
+    const dec = Math.min(4, Math.max(0.5, 2.6 * 2 ** ((54 - m) / 20))) * dk * P.dec
+    const amp = this.gain(0)
+    const pk = v * 0.45 * G * (k === 3 ? 1.19 : 1)
+    amp.gain.setValueAtTime(0, t)
+    amp.gain.linearRampToValueAtTime(pk, t + P.a)
+    // prompt sound, then the long aftersound
+    amp.gain.setTargetAtTime(pk * 0.5, t + P.a, 0.09)
+    amp.gain.setTargetAtTime(0, Math.min(t + 0.2, off), dec)
+    amp.gain.setTargetAtTime(0, off, P.rel)
+    const stop = off + 0.5
+    // velocity -> brightness: harder hits open the filter further
+    const lp = this.filter('lowpass', Math.min(16000, (f * (3 + 7 * v * v) + 400) * br * P.lp), 0.5)
+    lp.frequency.setTargetAtTime((f * 1.6 + 300) * (k === 2 ? 0.75 : 1), t, 0.35 * P.dec)
+    // unison strings, slightly apart (wide for honky-tonk)
+    const u = dt * 0.22 * P.uni
+    // the full string is pulled sharp by stiffness (more up the keyboard), so its upper
+    // partials sit above the other string's; the closing filter fades them before the body
+    const st = Math.min(20, Math.max(1.5, 3 + 0.3 * (m - 48))) * P.st
+    this.kpOsc('pianoLo', f, t, stop, -u + hd).connect(lp)
+    this.kpOsc(P.hi, f, t, stop, u + st * 0.5 + hd).connect(lp)
+    lp.connect(amp).connect(out)
+    // hammer knock, brighter (faster) up the keyboard and louder with velocity
+    // (into the filter: harder hits are brighter knocks too)
+    this.kpHit('hammer', lp, t, P.ham, P.hr * Math.min(1.8, Math.max(0.6, 0.55 + (m - 36) / 45)))
+  }
+
+  /** nylon guitar: 0 classical, 1 bright, 2 thumb (dark, soft) */
+  private kpGuitar(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, m, va, br, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const src = this.ctx.createBufferSource()
+    src.buffer = this.buf(`ks${m}`, ksPluck(m, this.sr))
+    // the string is pulled slightly sharp by the pluck and settles
+    src.playbackRate.setValueAtTime(2 ** ((hd + 4 + 5 * v) / 1200), t)
+    src.playbackRate.setTargetAtTime(2 ** (hd / 1200), t, 0.04)
+    const amp = this.gain(0)
+    const off = Math.max(t + d, t + 0.05)
+    amp.gain.setValueAtTime(v * 0.9, t)
+    amp.gain.setTargetAtTime(0, off, [0.07, 0.06, 0.05][k])
+    if (k === 1) src.connect(amp)
+    else src.connect(this.filter('lowpass', Math.min(16000, (k === 2 ? 900 + 2600 * v * v : 1800 + 5500 * v * v) * br), 0.6)).connect(amp)
+    amp.connect(out)
+    src.start(t)
+    src.stop(Math.min(off + 0.5, t + src.buffer.duration))
+    this.curEnd = Math.max(this.curEnd, off + 0.5)
+  }
+
+  /** vibraphone: 0 soft mallets, motor off; 1 slow motor; 2 hard mallets, fast motor */
+  private kpVibes(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, va, br, dk, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const hard = [0.6, 1, 1.5][k] * (0.35 + 0.9 * v)
+    const ff = f * 2 ** (hd / 1200)
+    const D = [0, 0.35, 0.5][k]
+    const dest = k ? this.gain(1 - D / 2) : out
+    const P: [number, number, number][] = [[1, 1, 2.2 * dk], [4, 0.25 * br * hard, 0.25]]
+    if (!k) P.push([10, 0.06 * br * hard, 0.05])
+    const end = this.sineStack(dest, t, d, ff, v * 0.5 * (1 + D / 2), P, 0.6)
+    if (k) {
+      // the motor turns the resonator discs: one shared tremolo for all bars
+      const l = this.kpLfo(k === 1 ? 3.2 : 5.6, t, end)
+      l.connect(this.gain(D / 2)).connect((dest as GainNode).gain)
+      dest.connect(out)
+    }
+  }
+
+  /** music box: 0 small comb, 1 large disc box (paired teeth beat against each other) */
+  private kpMusicbox(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, va, br, dk, hd } = this.kpNote(ev)
+    // cheap combs are a little out of tune
+    const ff = f * 2 ** ((hd * 2) / 1200)
+    if (kpPick(va, 2) === 0)
+      this.sineStack(out, t, Math.max(d, 1.2), ff, v * 0.45, [[1, 1, 0.9 * dk], [3, 0.32 * br, 0.3], [5.9, 0.14 * br, 0.07]], 0.4)
+    else
+      this.sineStack(out, t, Math.max(d, 1.4), ff, v * 0.48, [[1, 0.7, 1.3 * dk], [1.0035, 0.42, 1.1 * dk], [3, 0.24 * br, 0.35]], 0.5)
+  }
+
+  /** synth keys: 0 poly pluck, 1 chorus poly with sub, 2 poly brass swell */
+  private kpSynthkeys(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, br, dk, dt, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, d, { a: [0.012, 0.01, 0.04][k], peak: v * (k === 1 ? 0.36 : 0.3), tau: 0.35, sus: 0.5, rel: [0.3, 0.35, 0.25][k] })
+    const lp = this.filter('lowpass', 1000, [1, 0.7, 1.5][k])
+    if (k === 0) {
+      lp.frequency.value = (2500 + 3000 * v) * br
+      lp.frequency.setTargetAtTime((700 + f) * br, t, 0.4 * dk)
+    } else if (k === 1) {
+      lp.frequency.value = (1600 + 2200 * v) * br
+      lp.frequency.setTargetAtTime((500 + f * 1.2) * br, t, 0.6 * dk)
+    } else {
+      lp.frequency.setValueAtTime((400 + f) * br, t)
+      lp.frequency.linearRampToValueAtTime((1800 + 3200 * v) * br, t + 0.08)
+      lp.frequency.setTargetAtTime((900 + f) * br, t + 0.08, 0.5 * dk)
+    }
+    const wt = T.character < 0.4 ? 'sawtooth' : T.character < 0.75 ? 'pulse25' : 'triangle'
+    if (k === 1) for (const c of [-dt * 1.5, dt * 1.5]) this.kpOsc('sawSub', f / 2, t, stop, c + hd).connect(lp)
+    else for (const c of [-dt, dt]) this.osc(wt, f * kpCents(c + hd), t, stop).connect(lp)
+    lp.connect(amp).connect(out)
+  }
+
+  /** overdriven guitar: 0 crunch, 1 fuzz, 2 neck pickup (dark, round) */
+  private kpDistguitar(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, br, dk, dt, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 0.35, tau: 1.2 * dk, sus: 0.6, rel: 0.06 })
+    const lp = this.filter('lowpass', Math.min(f * [8, 10, 5][k] * br * (0.7 + 0.5 * v), 4500), 0.7)
+    const w = k === 1 ? 1.8 : 1
+    const o1 = this.osc('sawtooth', f * kpCents(-dt * 0.4 * w + hd), t, stop)
+    const o2 = this.osc(k === 2 ? 'triangle' : k === 0 && T.character > 0.5 ? 'square' : 'sawtooth', f * kpCents(dt * 0.4 * w + hd), t, stop)
+    // the pick bends the string sharp for a moment
+    for (const o of [o1, o2]) {
+      o.detune.automationRate = 'k-rate'
+      o.detune.setValueAtTime(25 * v, t)
+      o.detune.setTargetAtTime(0, t, 0.012)
+      o.connect(lp)
+    }
+    lp.connect(amp).connect(out)
+  }
+
+  /** tonewheel organ: drawbar registration and Leslie speed (stopped / chorale / tremolo) per song */
+  private kpOrgan(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, dt, hd } = this.kpNote(ev)
+    const reg = kpPick(va, KP_ORGAN.length)
+    const perc = KP_ORGAN[reg][1]
+    const les = Math.floor(va * KP_ORGAN.length * 3) % 3
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, d, { a: 0.006, peak: v * 0.32 * KP_ORGAN[reg][2], tau: 3, sus: 0.95, rel: 0.05 })
+    const o = this.kpOsc(`organ:${reg}`, f / 2, t, stop, -dt * 0.15 + hd * 0.3)
+    o.connect(amp)
+    if (perc && f * perc < this.sr * 0.4) {
+      // single-trigger percussion: a decaying 2nd or 3rd harmonic
+      this.kpHit('perc', amp, t, 0.55, (f * perc * kpCents(hd * 0.3)) / 1000, stop)
+    }
+    if (les && d > 0.2) {
+      // rotating horn doppler, in phase across notes (the bus adds the swirl of the autopan)
+      o.frequency.automationRate = 'k-rate'
+      this.kpLfo(les === 1 ? 0.8 : 6.6, t, stop).connect(this.gain(f * 0.5 * (les === 1 ? 0.004 : 0.0025))).connect(o.frequency)
+    }
+    amp.connect(out)
+    // key contact click (organs are not velocity sensitive)
+    this.kpHit('click', out, t, T.character < 0.5 ? 0.05 : 0.09, 0.7 + 0.6 * T.bright)
+  }
+
+  /** clavinet pickup/filter tabs: 0 brilliant, 1 treble, 2 medium, 3 soft (lower pickup) */
+  private kpClav(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, br, dk, hd } = this.kpNote(ev)
+    const k = kpPick(va, 4)
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.4 * [1, 1, 0.68, 0.68][k], tau: 0.3 * dk, sus: 0.25, rel: 0.025 })
+    const hp = this.filter('highpass', [220, 380, 180, 120][k], 0.7)
+    const lp = this.filter('lowpass', f * (5 + 8 * v) * br * [1.2, 1.1, 0.8, 0.5][k], [2, 2.5, 1.6, 1.2][k])
+    lp.frequency.setTargetAtTime(f * 3 * br * [1.2, 1.2, 0.9, 0.6][k], t, 0.07)
+    const wt = k === 0 ? (T.character > 0.5 ? 'pulse25' : 'pulse12') : k === 1 ? 'pulse12' : 'pulse25'
+    this.osc(wt, f * kpCents(hd), t, stop).connect(hp).connect(lp).connect(amp).connect(out)
+    // the yarn damper slapping the string at key-up
+    if (d > 0.05 && v > 0.3) this.kpHit('thump', out, Math.max(t + d, t + 0.02), 0.04, 1.5)
+  }
+
+  /** chord stab: 0 detuned saws, 1 M1-style organ stab, 2 dub chord (square, dark, longer) */
+  private kpStab(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, br, dk, dt, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * [0.32, 0.36, 0.14][k], tau: [0.18, 0.22, 0.3][k] * dk, sus: [0.15, 0.2, 0.25][k], rel: 0.06 })
+    const lp = this.filter('lowpass', 1000, k === 1 ? 1 : 2 + 4 * T.character)
+    if (k === 0) {
+      lp.frequency.value = (900 + 5000 * v) * br
+      lp.frequency.setTargetAtTime(450 * br, t, 0.1 * dk)
+      this.osc('sawtooth', f * kpCents(-dt + hd), t, stop).connect(lp)
+      this.osc('sawtooth', f * kpCents(dt + hd), t, stop).connect(lp)
+      this.osc('square', f / 2, t, stop).connect(this.gain(0.4)).connect(lp)
+    } else if (k === 1) {
+      lp.frequency.value = (2500 + 3500 * v) * br
+      lp.frequency.setTargetAtTime(1500 * br, t, 0.15 * dk)
+      this.kpOsc('organ:2', f / 2, t, stop, -dt * 0.3 + hd).connect(lp)
+      this.kpOsc('organ:2', f / 2, t, stop, dt * 0.3 + hd).connect(lp)
+    } else {
+      lp.frequency.value = (600 + 2600 * v) * br
+      lp.frequency.setTargetAtTime(320 * br, t, 0.18 * dk)
+      this.osc('square', f * kpCents(-dt * 0.5 + hd), t, stop).connect(lp)
+      this.osc('square', f * kpCents(dt * 0.5 + hd), t, stop).connect(lp)
+    }
+    lp.connect(amp).connect(out)
+  }
+
+  /** synth pluck: 0 saw pair, 1 hollow square + saw, 2 resonant zap */
+  private kpPluck(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, dt, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const amp = this.gain(0)
+    const stop = this.env(amp.gain, t, Math.min(d, 0.4), { a: 0.002, peak: v * 0.42 * [1, 0.72, 0.85][k], tau: 0.12 + 0.4 * T.decay, sus: 0, rel: 0.15 })
+    const lp = this.filter('lowpass', f * (4 + 8 * T.bright) * (0.6 + 0.6 * v), (1 + 3 * T.character) * (k === 2 ? 1.8 : 1))
+    lp.frequency.setTargetAtTime(f * 1.2, t, (0.05 + 0.12 * T.decay) * [1, 1.3, 0.7][k])
+    const s = k === 2 ? 0.3 : 0.5
+    this.osc(k === 1 ? 'square' : 'sawtooth', f * kpCents(-dt * s + hd), t, stop).connect(lp)
+    this.osc('sawtooth', f * kpCents(dt * s + hd), t, stop).connect(lp)
+    lp.connect(amp).connect(out)
+  }
+
+  /** 8-bit pulse: 0 plain, 1 octave blip on attack, 2 thin 12.5% duty; volume steps in 1/15ths at 60 Hz */
+  private kpChip(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    const amp = this.gain(0)
+    const off = Math.max(t + d, t + 0.02)
+    const pk = v * (k === 2 ? 0.33 : 0.22)
+    const tau = 0.25 + 1.5 * T.decay
+    const q = (x: number) => (Math.max(1, Math.round((x / pk) * 15)) / 15) * pk
+    const nf = Math.min(Math.ceil((off - t) * 60), 90)
+    for (let i = 0; i < nf; i++) amp.gain.setValueAtTime(q(pk * (0.5 + 0.5 * Math.exp(-i / 60 / tau))), t + i / 60)
+    amp.gain.setTargetAtTime(0, off, 0.007)
+    const stop = off + 0.05
+    const o = this.osc(k === 2 ? 'pulse12' : T.character > 0.5 ? 'pulse50' : 'pulse25', f, t, stop)
+    if (k === 1) {
+      o.detune.setValueAtTime(1200, t)
+      o.detune.setValueAtTime(0, t + 1 / 60)
+    }
+    o.connect(amp).connect(out)
+  }
+
+  /** harp: 0 concert (warm, long), 1 celtic (brighter, shorter), 2 lyre (hollow, strong octave) */
+  private kpHarp(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, m, f, va, br, dk, hd } = this.kpNote(ev)
+    const P = [[1.5, 0.35, 0.15, 0.06], [1.1, 0.42, 0.25, 0.12], [1.3, 0.6, 0.08, 0.04]][kpPick(va, 3)]
+    const reg = Math.min(1.6, Math.max(0.6, 2 ** ((60 - m) / 24)))
+    const hard = 0.45 + 0.8 * v
+    this.sineStack(out, t, Math.max(d, 1.5), f * 2 ** (hd / 1200), v * 0.5, [[1, 1, P[0] * dk * reg], [2, P[1] * br * hard, 0.5 * reg], [3, P[2] * br * hard, 0.2], [4.02, P[3] * br * hard, 0.1]], 0.8)
+  }
+
+  /** mallets: 0 rosewood marimba, 1 xylophone, 2 soft-mallet marimba */
+  private kpMarimba(ev: NoteEv, out: AudioNode) {
+    const { t, d, v, m, f, va, br, dk, hd } = this.kpNote(ev)
+    const k = kpPick(va, 3)
+    // resonator tubes: low bars ring longer
+    const reg = Math.min(2, Math.max(0.5, 2 ** ((60 - m) / 18)))
+    const hard = 0.4 + 0.9 * v
+    const P: [number, number, number][] =
+      k === 0 ? [[1, 1, 0.35 * dk * reg], [3.93, 0.3 * br * hard, 0.06], [9.2, 0.08 * br * hard, 0.02]]
+      : k === 1 ? [[1, 1, 0.2 * dk * reg], [3, 0.4 * br * hard, 0.07], [6.1, 0.14 * br * hard, 0.025]]
+      : [[1, 1, 0.45 * dk * reg], [3.93, 0.12 * br * hard, 0.05]]
+    this.sineStack(out, t, Math.max(d, 0.4), f * 2 ** (hd / 1200), v * (k === 1 ? 0.76 : 0.6), P, 0.2)
+  }
+
+  /** pads: warm (4 waveform recipes), strings (0 chamber section, 1 string machine), choir (0 aah, 1 ooh, 2 ooh->aah) */
+  private kpPad(kind: string, ev: NoteEv, out: AudioNode) {
+    const { t, d, v, f, T, va, br, dk, dt } = this.kpNote(ev)
+    const amp = this.gain(0)
+    const a = (kind === 'strings' ? 0.5 : kind === 'choir' ? 1.2 : 0.9) * dk
+    const off = Math.max(t + d, t + a)
+    const stop = off + 2.2
+    const peak = (G: number) => {
+      amp.gain.setValueAtTime(0, t)
+      amp.gain.linearRampToValueAtTime(v * 0.12 * G, t + a)
+      amp.gain.setTargetAtTime(0, off, 0.45)
+    }
+    if (kind === 'warm') {
+      const k = kpPick(va, 4)
+      peak([1, 1.96, 1.26, 1.32][k])
+      const fc = 1900 * br * [1, 0.8, 1.2, 0.9][k]
+      const lp = this.filter('lowpass', fc, [0.6, 1.4, 0.5, 0.7][k])
+      // the filter opens with the swell
+      lp.frequency.setValueAtTime(fc * 0.45, t)
+      lp.frequency.linearRampToValueAtTime(fc, t + a)
+      if (d > 2) {
+        lp.detune.automationRate = 'k-rate'
+        this.kpLfo(0.13 + 0.1 * T.character, t, stop).connect(this.gain(450)).connect(lp.detune)
+      }
+      if (k === 0) for (const det of [-dt * 0.7, 0, dt * 0.8]) this.osc('pad', f * kpCents(det), t, stop).connect(lp)
+      else if (k === 1) {
+        for (const det of [-dt * 0.9, dt * 0.9]) this.kpOsc('sawSub', f / 2, t, stop, det).connect(lp)
+      } else if (k === 2) for (const det of [-dt * 0.5, dt * 0.6]) this.kpOsc('glass', f, t, stop, det).connect(lp)
+      else for (const det of [-dt * 0.5, dt * 0.6]) this.kpOsc('hollowSub', f / 2, t, stop, det).connect(lp)
+      lp.connect(amp).connect(out)
+    } else if (kind === 'strings') {
+      const k = kpPick(va, 2)
+      peak(k ? 1.24 : 1)
+      const fc = (k ? 2400 : 1600) * br
+      const lp = this.filter('lowpass', fc, k ? 0.5 : 0.6)
+      const oscs = k
+        ? [this.kpOsc('machine', f, t, stop, -dt * 0.5), this.osc('sawtooth', f * kpCents(dt * 0.5), t, stop)]
+        : [-dt * 0.7, 0, dt * 0.8].map((c) => this.osc('sawtooth', f * kpCents(c), t, stop))
+      // one LFO, tapped in opposite directions: the voices drift apart and back
+      const lfo = this.osc('sine', k ? 0.63 : 5.3, t, stop)
+      const g1 = this.gain(0)
+      const g2 = this.gain(0)
+      const dep = k ? 14 : 9
+      g1.gain.setValueAtTime(0, t)
+      g1.gain.linearRampToValueAtTime(dep, t + (k ? 0.05 : 0.4))
+      g2.gain.setValueAtTime(0, t)
+      g2.gain.linearRampToValueAtTime(-dep * 0.8, t + (k ? 0.05 : 0.55))
+      // pitch modulation at control rate: per-sample detune is costly and buys nothing here
+      for (const o of oscs) o.detune.automationRate = 'k-rate'
+      lfo.connect(g1).connect(oscs[0].detune)
+      lfo.connect(g2).connect(oscs[oscs.length - 1].detune)
+      if (k) {
+        // string machine: 8' + 4' saws with an ensemble-like slow drift
+        for (const o of oscs) o.connect(lp)
+      } else {
+        // section: bows bite in slightly flat and darker, players vibrato independently
+        lp.frequency.setValueAtTime(Math.min(fc, f * 1.5 + 300), t)
+        lp.frequency.linearRampToValueAtTime(fc, t + Math.min(0.3, a))
+        oscs.forEach((o, i) => {
+          o.detune.setValueAtTime(5 * i - 14, t)
+          o.detune.setTargetAtTime(0, t, 0.07)
+          o.connect(lp)
+        })
+      }
+      lp.connect(amp).connect(out)
+    } else {
+      // choir: two glottal sources (a section, not a soloist) through wide formants
+      const k = kpPick(va, 3)
+      peak(2.6)
+      // (no vibrato: the sources drift against each other like a section; the second
+      // sings an octave up, so the pair never beats down to silence)
+      const o1 = this.osc('glottal', f * kpCents(-dt * 0.35), t, stop)
+      const o2 = this.osc('glottal', f * 2 * kpCents(dt * 0.35), t, stop)
+      const v1 = KP_CHOIR[k === 0 ? 0 : 1]
+      const v2 = KP_CHOIR[k === 1 ? 1 : 0]
+      const glide = Math.min(3, Math.max(a, d * 0.7))
+      // F1 straight in, F2 at its level; F3 (presence) as a peak on top of F1's band
+      const b1 = this.filter('bandpass', v1.f[0], 5)
+      const b2 = this.filter('bandpass', v1.f[1], 7)
+      const g2 = this.gain(v1.a[1] * 1.4)
+      const p3 = this.filter('peaking', v1.f[2], 3)
+      p3.gain.value = 9 * br
+      for (const o of [o1, o2]) {
+        o.connect(b1)
+        o.connect(b2)
+      }
+      if (k === 2) {
+        for (const [b, i] of [[b1, 0], [b2, 1], [p3, 2]] as const) {
+          b.frequency.setValueAtTime(v1.f[i], t + a * 0.3)
+          b.frequency.linearRampToValueAtTime(v2.f[i], t + glide)
+        }
+        g2.gain.setValueAtTime(v1.a[1] * 1.4, t + a * 0.3)
+        g2.gain.linearRampToValueAtTime(v2.a[1] * 1.4, t + glide)
+      }
+      b1.connect(amp)
+      b2.connect(g2).connect(amp)
+      amp.connect(p3).connect(out)
     }
   }
 
