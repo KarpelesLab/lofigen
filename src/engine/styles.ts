@@ -405,7 +405,7 @@ export const STYLES: StyleDef[] = [
   {
     id: 'citypop',
     name: 'City Pop',
-    blurb: '80s Tokyo night drive: FM piano, slap bass, chorus guitar',
+    blurb: 'FM piano, slap bass, chorus guitar cuts',
     group: 'groove',
     bpm: [100, 120],
     swing: [0.5, 0.54],
