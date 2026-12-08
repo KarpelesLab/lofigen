@@ -160,37 +160,71 @@ export function chordPcs(root: number, quality: string): number[] {
   return (QUALITIES[quality] ?? QUALITIES.maj7).map((i) => (root + i) % 12)
 }
 
+/** Total semitone movement between two voicings (sorted pairing if same size, else nearest-note both ways). */
+export function voiceMovement(a: number[], b: number[]): number {
+  if (a.length === b.length) return a.reduce((s, x, i) => s + Math.abs(x - b[i]), 0)
+  let s = 0
+  for (const x of b) s += Math.min(...a.map((y) => Math.abs(x - y)))
+  for (const y of a) s += Math.min(...b.map((x) => Math.abs(x - y)))
+  return s / 2
+}
+
 /**
  * Pick chord tones (dropping the root on 5-note chords, the bass covers it)
- * placed near the previous voicing for smooth voice-leading.
+ * and choose the octave placement that moves least from the previous voicing:
+ * every placement inside the register window is scored on total voice
+ * movement (common tones held for free), top-voice motion, drift away from the
+ * register centre, and spacing (no low semitone clusters, no hollow gaps).
  */
 export function voiceChord(root: number, quality: string, prev: number[] | null, center = 64, lo = 55, hi = 77): number[] {
   const ivs = QUALITIES[quality] ?? QUALITIES.maj7
   const use = ivs.length >= 5 ? ivs.slice(1) : ivs
-  const c = prev && prev.length ? prev.reduce((a, b) => a + b, 0) / prev.length : center
-  const pull = (c * 2 + center) / 3
-  const notes = new Set<number>()
-  for (const iv of use) {
-    const pc = (root + iv) % 12
-    let best = 0
-    let bestCost = Infinity
-    for (let o = 3; o <= 7; o++) {
-      const cand = pc + 12 * o
-      const cost = Math.abs(cand - pull) + (cand < lo ? 8 + (lo - cand) : 0) + (cand > hi ? 8 + (cand - hi) : 0)
-      if (cost < bestCost) {
-        bestCost = cost
-        best = cand
-      }
+  const pcs = [...new Set(use.map((iv) => (root + iv) % 12))]
+  const opts = pcs.map((pc) => {
+    const o: number[] = []
+    for (let m = pc + 36; m <= 96; m += 12) if (m >= lo && m <= hi) o.push(m)
+    if (!o.length) o.push(pc + 12 * Math.round((center - pc) / 12))
+    return o
+  })
+  let best: number[] = []
+  let bestCost = Infinity
+  const cur: number[] = []
+  const score = (v: number[]) => {
+    const mean = v.reduce((a, b) => a + b, 0) / v.length
+    const drift = Math.abs(mean - center)
+    let c = drift * (prev ? 0.15 : 1) + Math.max(0, drift - 5) ** 2 * 0.5
+    for (let i = 1; i < v.length; i++) {
+      const gap = v[i] - v[i - 1]
+      if (gap === 1 && v[i - 1] < 60) c += 20 // muddy low cluster
+      if (gap <= 2 && v[i - 1] < 52) c += 3
+      if (gap > 9) c += (gap - 9) * 0.6 // hollow
     }
-    notes.add(best)
+    const span = v[v.length - 1] - v[0]
+    if (span > 16) c += span - 16
+    if (prev && prev.length) {
+      c += voiceMovement(prev, v)
+      c += 0.5 * Math.abs(v[v.length - 1] - prev[prev.length - 1]) // keep the top line smooth
+    }
+    return c
   }
-  const out = [...notes].sort((a, b) => a - b)
-  // avoid minor-second clusters at the bottom (muddy) by lifting the lowest note
-  if (out.length > 2 && out[1] - out[0] === 1 && out[0] < 60) {
-    out[0] += 12
-    out.sort((a, b) => a - b)
+  const walk = (i: number) => {
+    if (i === opts.length) {
+      const v = [...cur].sort((a, b) => a - b)
+      const c = score(v)
+      if (c < bestCost - 1e-9) {
+        bestCost = c
+        best = v
+      }
+      return
+    }
+    for (const m of opts[i]) {
+      cur.push(m)
+      walk(i + 1)
+      cur.pop()
+    }
   }
-  return out
+  walk(0)
+  return best
 }
 
 export const NOTE_NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B']
