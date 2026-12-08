@@ -32,6 +32,9 @@ export class OutputRoute {
   private node: AudioNode
   private dest: MediaStreamAudioDestinationNode | null = null
   private direct = false
+  private selfPause = false
+  /** the browser / OS paused the element (headphones unplugged, audio focus lost) */
+  onExternalPause: () => void = () => {}
 
   constructor(ctx: AudioContext, node: AudioNode) {
     this.ctx = ctx
@@ -54,6 +57,10 @@ export class OutputRoute {
         el.className = 'lofigen-out'
         el.style.display = 'none'
         el.srcObject = this.dest.stream
+        el.addEventListener('pause', () => {
+          if (!this.selfPause && !this.direct) this.onExternalPause()
+          this.selfPause = false
+        })
         document.body.appendChild(el)
         this.el = el
         node.connect(this.dest)
@@ -95,7 +102,9 @@ export class OutputRoute {
   }
 
   pause() {
-    this.el?.pause()
+    if (!this.el || this.el.paused) return
+    this.selfPause = true
+    this.el.pause()
   }
 }
 

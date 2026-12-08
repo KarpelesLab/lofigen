@@ -125,6 +125,7 @@ export class LivePlayer {
     this.analyser.smoothingTimeConstant = 0.82
     this.master.output.connect(this.analyser)
     this.route = new OutputRoute(ctx, this.analyser)
+    this.route.onExternalPause = () => this.pause()
     // iOS "interrupted" (call, Siri, lock without a media session): resume when allowed
     ctx.onstatechange = () => {
       if (this.state === 'playing' && ctx.state !== 'running') this.revive()
