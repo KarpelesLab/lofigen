@@ -183,6 +183,9 @@ const DAYPART_STYLE: Record<StyleId, [number, number, number, number]> = {
   funk: [1.6, 1.4, 0.9, 0.4],
   dub: [0.9, 1.2, 1.1, 0.9],
   chip: [1.4, 1.4, 0.8, 0.4],
+  citypop: [1.2, 1.3, 1.3, 0.6],
+  koto: [1.1, 1, 1, 1.3],
+  amapiano: [0.6, 1, 1.4, 0.7],
 }
 
 /** blend of the two dayparts around `hour` (cyclic, linear in between) */

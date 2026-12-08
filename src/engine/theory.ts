@@ -217,6 +217,10 @@ const FLAVOR_COLOR: Record<ProgFlavor, HarmColor> = {
   techno: NO_COLOR,
   funk: NO_COLOR,
   dub: NO_COLOR,
+  citypop: { secDom: 0.35, iiV: 0.35, borrow: 0.3, tritone: 0.1 },
+  // pentatonic koto harmony must stay inside its scale
+  koto: NO_COLOR,
+  amapiano: NO_COLOR,
 }
 
 /** How adventurous the harmony may get for a style (club forms stay static). */

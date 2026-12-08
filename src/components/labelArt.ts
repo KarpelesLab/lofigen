@@ -280,10 +280,57 @@ const PATTERNS: Record<StyleId, Pattern> = {
     const s = r * 0.08
     for (let y = -r; y < r; y += s * 2) for (let x = -r; x < r; x += s * 2) g.fillRect(x, y, s * 0.2, s * 0.2)
   },
+  citypop(g, r, rng) {
+    // 80s city skyline under neon horizon bands
+    g.fillStyle = LIGHT(0.16)
+    for (let i = 0; i < 5; i++) g.fillRect(-r, -r * 0.05 - i * r * 0.11, 2 * r, r * 0.04)
+    g.fillStyle = INK(0.38)
+    for (let x = -r; x < r; ) {
+      const w = r * rng.range(0.08, 0.16)
+      const h = r * rng.range(0.15, 0.55)
+      g.fillRect(x, r * 0.25 - h, w - r * 0.015, h + r)
+      x += w
+    }
+    g.fillStyle = LIGHT(0.45)
+    for (let i = 0; i < 40; i++) g.fillRect(rng.range(-r, r), r * rng.range(-0.25, 0.2), r * 0.018, r * 0.025)
+  },
+  koto(g, r, rng) {
+    // seigaiha (overlapping wave scales)
+    const s = r * rng.range(0.2, 0.26)
+    g.lineWidth = r * 0.018
+    for (let row = 0, y = -r; y < r + s; y += s * 0.5, row++)
+      for (let x = -r - s + (row % 2 ? s : 0); x < r + s; x += s * 2)
+        for (const k of [1, 0.7, 0.4]) {
+          g.strokeStyle = k === 1 ? INK(0.25) : LIGHT(0.2)
+          g.fillStyle = INK(0.06)
+          g.beginPath()
+          g.arc(x, y, s * k, Math.PI, 0)
+          if (k === 1) g.fill()
+          g.stroke()
+        }
+  },
+  amapiano(g, r, rng) {
+    // concentric log-drum pulses and a dotted shaker ring
+    const n = rng.int(4, 7)
+    for (let i = n; i > 0; i--) {
+      g.fillStyle = i % 2 ? INK(0.2) : LIGHT(0.14)
+      g.beginPath()
+      g.arc(r * 0.12, r * 0.1, (r * 1.1 * i) / n, 0, Math.PI * 2)
+      g.fill()
+    }
+    g.fillStyle = LIGHT(0.4)
+    const m = 2 * rng.int(10, 16)
+    for (let i = 0; i < m; i++) {
+      const a = (i / m) * Math.PI * 2
+      g.beginPath()
+      g.arc(Math.cos(a) * r * 0.82, Math.sin(a) * r * 0.82, r * (i % 2 ? 0.015 : 0.03), 0, Math.PI * 2)
+      g.fill()
+    }
+  },
 }
 
 // scenes that only read the right way up
-const UPRIGHT = new Set<StyleId>(['sleepy', 'dusk', 'outrun', 'chip'])
+const UPRIGHT = new Set<StyleId>(['sleepy', 'dusk', 'outrun', 'chip', 'citypop'])
 
 /**
  * Draw a record label of radius r centered at the origin.

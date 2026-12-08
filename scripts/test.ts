@@ -116,7 +116,9 @@ await test('no taste / no drift plans exactly the same songs as before steering 
     }
     return h.digest('hex').slice(0, 16)
   }
-  const wide = { ...DEFAULT_GEN, styles: allStyles, variety: 0.6 }
+  // the 15 styles that existed when the fingerprint was recorded
+  const orig = ['chillhop', 'jazz', 'sleepy', 'boombap', 'bossa', 'dusk', 'rainy', 'indie', 'techno', 'house', 'dnb', 'outrun', 'funk', 'dub', 'chip'] as typeof allStyles
+  const wide = { ...DEFAULT_GEN, styles: orig, variety: 0.6 }
   assert.equal(fp(DEFAULT_GEN), '032aacc5fb37787e')
   assert.equal(fp(wide), 'c110d5c918ae0ac6')
   // empty / neutral taste is the same as none
