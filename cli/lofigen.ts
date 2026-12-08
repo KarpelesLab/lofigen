@@ -145,7 +145,7 @@ for (const kv of a.fx?.split(',') ?? []) {
 const { songs, starts } = planMix(seed, gen, duration)
 console.log(`seed ${seed} · ${fmt(duration)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%`)
 songs.forEach((p, i) =>
-  console.log(`  ${fmt(starts[i]).padStart(7)}  ${p.title.padEnd(28)} ${p.styleName.padEnd(16)} ${NOTE_NAMES[p.key]} ${p.mode.padEnd(10)} ${p.bpm.toFixed(0)} bpm  ${p.keys}/${p.lead}/${p.bass}`),
+  console.log(`  ${fmt(starts[i]).padStart(7)} ${p.mixIn ? "⇄" : " "} ${p.title.padEnd(28)} ${p.styleName.padEnd(16)} ${NOTE_NAMES[p.key]} ${p.mode.padEnd(10)} ${p.bpm.toFixed(0)} bpm  ${p.keys}/${p.lead}/${p.bass}`),
 )
 if (a.plan) process.exit(0)
 

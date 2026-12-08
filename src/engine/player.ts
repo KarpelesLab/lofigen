@@ -1,7 +1,7 @@
 // Endless live player: renders songs ahead of time and schedules them gaplessly
 // on a realtime AudioContext through the (live-tweakable) master chain.
 import { Master } from './fx'
-import { GAP, planSong } from './planner'
+import { GAP, nextStart, planSong } from './planner'
 import { renderSong } from './render'
 import type { FxSettings, GenSettings, Section, SongPlan } from './types'
 
@@ -13,6 +13,8 @@ interface Scheduled {
   start: number
   /** when the following song should begin */
   nextAt: number
+  /** user skipped it: the next song starts at nextAt */
+  skipped?: boolean
   /** generation settings version the song was planned with */
   version: number
 }
@@ -43,6 +45,8 @@ export class LivePlayer {
   private busy = false
   private watchdog: number | null = null
   private skipTo: number | null = null
+  /** "more like this": upcoming songs are variations of this one */
+  pinned: SongPlan | null = null
 
   constructor(gen: GenSettings, fx: FxSettings, seed: number) {
     this.gen = gen
@@ -126,6 +130,7 @@ export class LivePlayer {
         /* ignore */
       }
       cur.nextAt = now + 0.9
+      cur.skipped = true
     }
     // pull the upcoming song forward (or drop it if it was already rendered with old settings)
     const up = this.queue.filter((q) => q.start > now)
@@ -148,6 +153,13 @@ export class LivePlayer {
   setFx(fx: FxSettings) {
     this.fx = fx
     this.master?.set(fx)
+  }
+
+  /** keep generating variations of a song (or stop with null) */
+  pin(plan: SongPlan | null) {
+    this.pinned = plan
+    this.setGen(this.gen)
+    this.onChange()
   }
 
   /** new generation settings: songs that haven't started yet get re-rendered */
@@ -223,9 +235,11 @@ export class LivePlayer {
         const upcoming = this.queue.filter((q) => q.start > now)
         if (upcoming.length >= 1) break
         const last = this.queue[this.queue.length - 1]
-        const prevPlan = this.history[this.history.length - 1]
+        const prevPlan = last?.plan ?? this.history[this.history.length - 1]
         const version = this.version
-        const plan = planSong(this.seed, this.index, this.gen, { prevKey: prevPlan?.key, prevStyle: prevPlan?.style })
+        const plan = this.pinned
+          ? planSong(this.seed, this.index, this.gen, { template: this.pinned, prev: prevPlan })
+          : planSong(this.seed, this.index, this.gen, { prev: prevPlan })
         const t0 = performance.now()
         const { buffer } = await renderSong(plan, ctx.sampleRate)
         console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms`)
@@ -234,7 +248,7 @@ export class LivePlayer {
         this.index = plan.index + 1
         const n2 = ctx.currentTime
         const lastNow = this.queue[this.queue.length - 1] ?? last
-        let start = lastNow ? lastNow.nextAt : n2 + 0.15
+        let start = lastNow ? (lastNow.skipped ? lastNow.nextAt : nextStart(lastNow.start, lastNow.plan, plan)) : n2 + 0.15
         if (this.skipTo !== null) {
           start = Math.min(start, this.skipTo)
           this.skipTo = null

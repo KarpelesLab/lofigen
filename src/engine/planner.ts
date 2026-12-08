@@ -144,41 +144,82 @@ function pickStyle(rng: Rng, theme: StyleId, gen: GenSettings): StyleId {
 const tone = (rng: Rng): Timbre => ({ bright: rng.next(), decay: rng.next(), detune: rng.next(), character: rng.next() })
 
 export interface PlanContext {
-  prevKey?: number
-  prevStyle?: StyleId
+  prev?: SongPlan
   /** exact musical length in seconds (export fitting) */
   fit?: number
+  /** last song of an export: must end exactly, never mixes */
   last?: boolean
+  /** the following song is the last of an export (so it won't mix in) */
+  nextLast?: boolean
+  /** "more like this": keep this song's sound, write new music */
+  template?: SongPlan
+}
+
+/** bars of overlap when two club tracks are beat-matched */
+export const MIX_BARS = 4
+const MIN_CLUB_BARS = 28
+
+/** style of song `index`, decided independently of everything else so neighbours can look ahead */
+export function styleFor(seed: number, index: number, gen: GenSettings): StyleId {
+  return pickStyle(new Rng(hashSeed(seed, 'style', index)), themeFor(seed, index, gen), gen)
+}
+
+const fitsTempo = (bpm: number, st: StyleId) => bpm >= STYLE_MAP[st].bpm[0] * 0.94 && bpm <= STYLE_MAP[st].bpm[1] * 1.06
+
+/** when song `next` starts, given the previous song's start */
+export function nextStart(prevStart: number, prev: SongPlan, next: SongPlan): number {
+  return prev.mixOut && next.mixIn ? prevStart + prev.musicLen - MIX_BARS * prev.bar : prevStart + prev.musicLen + GAP
 }
 
 export function planSong(seed: number, index: number, gen: GenSettings, pc: PlanContext = {}): SongPlan {
   const rng = new Rng(hashSeed(seed, 'song', index))
-  const theme = themeFor(seed, index, gen)
-  const styleId = pickStyle(rng, theme, gen)
+  const T = pc.template
+  const prev = pc.prev
+  const theme = T?.theme ?? themeFor(seed, index, gen)
+  const styleId = T?.style ?? styleFor(seed, index, gen)
   const st = STYLE_MAP[styleId]
+  const form = st.form ?? 'song'
   const cx = gen.complexity
   const en = gen.energy
 
-  let key = rng.int(0, 12)
-  if (pc.prevKey !== undefined && key === pc.prevKey) key = (key + rng.pick([2, 3, 5, 7, 9])) % 12
+  // beat-matched mix from the previous club track?
+  const mixIn =
+    !T && !pc.last && !!prev?.mixOut && form === 'club' && fitsTempo(prev.bpm, styleId) && (pc.fit === undefined || (pc.fit * prev.bpm) / 240 >= MIN_CLUB_BARS)
 
-  const wantMode = rng.weighted(st.modes)
+  // harmonic key choice: stay, or move by a fourth/fifth/relative step
+  let key = rng.int(0, 12)
+  if (T) key = (T.key + rng.weighted([[0, 3], [5, 1], [7, 1]] as const)) % 12
+  else if (prev && mixIn) key = (prev.key + rng.weighted([[0, 2], [5, 1], [7, 1]] as const)) % 12
+  else if (prev && rng.chance(0.65)) key = (prev.key + rng.pick([5, 7, 2, 10, 3, 9])) % 12
+  else if (prev && key === prev.key) key = (key + rng.pick([2, 3, 5, 7, 9])) % 12
+
+  const wantMode = T?.mode ?? rng.weighted(st.modes)
   const progA = pickProgression(rng, st.flavors, wantMode, cx)
   const mode: ModeId = progA.mode
   const progB = rng.chance(0.75) ? pickRelatedProgression(rng, mode, st.flavors, cx, progA.chords) : progA.chords
   const progBridge = pickRelatedProgression(rng, mode, st.flavors, cx, progB)
 
-  const [lo, hi] = st.bpm
+  let [lo, hi] = st.bpm
+  // aim for a tempo the next club track can match
+  const nextStyle = styleFor(seed, index + 1, gen)
+  const nst = STYLE_MAP[nextStyle]
+  const wantsMixOut = !T && !pc.last && !pc.nextLast && form === 'club' && (nst.form ?? 'song') === 'club'
+  if (wantsMixOut && !mixIn) {
+    const ilo = Math.max(lo, nst.bpm[0])
+    const ihi = Math.min(hi, nst.bpm[1])
+    if (ilo <= ihi && rng.chance(0.85)) [lo, hi] = [ilo, ihi]
+  }
   const bias = clamp(0.5 + 0.35 * gen.tempo + 0.2 * (en - 0.5) + rng.normal(0, 0.18), 0, 1)
-  let bpm = lo + (hi - lo) * bias
+  let bpm = T ? T.bpm * rng.range(0.97, 1.03) : mixIn ? prev!.bpm : lo + (hi - lo) * bias
 
   const target = pc.fit ?? clamp(gen.songLength * rng.range(0.78, 1.22), 30, 900)
-  const totalBars = Math.max(2, Math.round((target * bpm) / 240))
-  if (pc.fit) bpm = (totalBars * 240) / pc.fit
+  let totalBars = Math.max(2, Math.round((target * bpm) / 240))
+  if (mixIn) totalBars = Math.max(MIN_CLUB_BARS, totalBars) // tempo is locked: length is approximate
+  else if (pc.fit) bpm = (totalBars * 240) / pc.fit
   else bpm = Math.round(bpm * 10) / 10
   const beat = 60 / bpm
   const bar = beat * 4
-  const form = st.form ?? 'song'
+  const mixOut = wantsMixOut && totalBars >= MIN_CLUB_BARS && fitsTempo(bpm, nextStyle)
   const sections = form === 'club' ? buildClubStructure(rng, totalBars) : buildStructure(rng, totalBars)
 
   const swingStyle = rng.range(st.swing[0], st.swing[1])
@@ -207,9 +248,19 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   let lead = rng.weighted(st.leads)
   if ((lead as string) === keys) lead = rng.weighted(st.leads)
   const hasB = sections.some((s) => s.type === 'B')
-  const ending = pc.last ? (rng.chance(0.8) ? 'ring' : 'fade') : rng.chance(st.tapeStopChance) ? 'tapestop' : rng.chance(0.3) ? 'fade' : 'ring'
+  const ending: SongPlan['ending'] = mixOut
+    ? 'mix'
+    : pc.last
+      ? rng.chance(0.8)
+        ? 'ring'
+        : 'fade'
+      : rng.chance(st.tapeStopChance)
+        ? 'tapestop'
+        : rng.chance(0.3)
+          ? 'fade'
+          : 'ring'
 
-  return {
+  const plan: SongPlan = {
     index,
     seed: hashSeed(seed, 'song', index),
     title: makeTitle(rng.fork('title')),
@@ -254,7 +305,17 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     extras: st.extras ?? ['bell', 'musicbox', 'vibes', 'guitar', 'kalimba', 'marimba'],
     theme,
     tone: { keys: tone(tr), lead: tone(tr), bass: tone(tr), pad: tone(tr), drums: tone(tr) },
+    mixIn,
+    mixOut,
   }
+  if (T) {
+    // keep the template's sound: instruments, timbre, kit, groove
+    const keep = ['keys', 'keys2', 'lead', 'bass', 'pad', 'drums', 'kit', 'comp', 'bassline', 'tone', 'swing', 'crush', 'keysEcho', 'extras', 'theme', 'hue'] as const
+    for (const k of keep) (plan as unknown as Record<string, unknown>)[k] = structuredClone(T[k])
+    plan.seed = hashSeed(T.seed, 'like', index)
+    plan.likeOf = T.likeOf ?? T.title
+  }
+  return plan
 }
 
 /** Plan a sequence of songs whose total length is exactly `duration` seconds. */
@@ -264,19 +325,21 @@ export function planMix(seed: number, gen: GenSettings, duration: number): { son
   let n = Math.max(1, Math.round((avail + GAP) / (gen.songLength + GAP)))
   // never make songs shorter than ~20s of music
   while (n > 1 && (avail - (n - 1) * GAP) / n < 20) n--
-  const music = avail - (n - 1) * GAP
   const w = Array.from({ length: n }, () => rng.range(0.8, 1.2))
-  const ws = w.reduce((a, b) => a + b, 0)
   const songs: SongPlan[] = []
   const starts: number[] = []
-  let t = 0
   for (let i = 0; i < n; i++) {
-    const fit = (music * w[i]) / ws
     const prev = songs[i - 1]
-    const p = planSong(seed, i, gen, { fit, prevKey: prev?.key, prevStyle: prev?.style, last: i === n - 1 })
+    const ps = starts[i - 1] ?? 0
+    const last = i === n - 1
+    // estimated start (exact unless this song gets beat-matched in)
+    const est = prev ? ps + prev.musicLen + (prev.mixOut ? -MIX_BARS * prev.bar : GAP) : 0
+    const left = n - i
+    const wsum = w.slice(i).reduce((a, b) => a + b, 0)
+    const fit = last ? avail - (prev ? ps + prev.musicLen + GAP : 0) : ((avail - est - (left - 1) * GAP) * w[i]) / wsum
+    const p = planSong(seed, i, gen, { fit, prev, last, nextLast: i + 1 === n - 1 })
     songs.push(p)
-    starts.push(t)
-    t += p.musicLen + GAP
+    starts.push(prev ? nextStart(ps, prev, p) : 0)
   }
   return { songs, starts }
 }

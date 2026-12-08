@@ -94,7 +94,8 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
   // song output: automation gain + filter
   const out = g()
   for (const a of sc.gain) {
-    if (a.ramp) out.gain.exponentialRampToValueAtTime(Math.max(1e-4, a.v), a.t)
+    if (a.ramp && a.lin) out.gain.linearRampToValueAtTime(a.v, a.t)
+    else if (a.ramp) out.gain.exponentialRampToValueAtTime(Math.max(1e-4, a.v), a.t)
     else out.gain.setValueAtTime(a.v, a.t)
   }
   out.connect(ctx.destination)

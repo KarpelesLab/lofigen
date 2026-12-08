@@ -36,6 +36,8 @@ export interface AutoPoint {
   t: number
   v: number
   ramp: boolean
+  /** linear instead of exponential ramp */
+  lin?: boolean
 }
 
 export interface Score {
@@ -107,7 +109,7 @@ export function compose(plan: SongPlan): Score {
       const bi = sec.startBar + k
       const final = bi === plan.totalBars - 1
       let [deg, q] = prog[Math.floor(k / plan.chordBars) % prog.length]
-      if (final && sec.type === 'outro' && plan.ending !== 'tapestop') {
+      if (final && sec.type === 'outro' && (plan.ending === 'ring' || plan.ending === 'fade')) {
         deg = 0
         q = plan.mode === 'major' || plan.mode === 'lydian' || plan.mode === 'mixolydian' ? (plan.complexity > 0.4 ? 'maj9' : 'maj7') : 'm9'
       }
@@ -181,7 +183,7 @@ export function compose(plan: SongPlan): Score {
       const type = b.sec.type
       const fade = type === 'intro' ? 0.65 + (0.35 * b.k) / b.sec.bars : type === 'outro' ? 1 - (0.5 * b.k) / b.sec.bars : 1
       const vel = 0.42 * fade
-      if (b.final && plan.ending !== 'tapestop') {
+      if (b.final && (plan.ending === 'ring' || plan.ending === 'fade')) {
         // final ring-out chord: a slow rolled voicing, a low root, held into the tail
         addChord(b, b.t0, bar + plan.tail * 0.8, vel * 0.95, 0.045, [...b.voicing, b.voicing[0] + 12])
         sc.keys.push({ t: b.t0, m: lowRoot(b), d: bar + plan.tail * 0.8, v: vel * 0.6, pan: 0 })
@@ -315,6 +317,7 @@ export function compose(plan: SongPlan): Score {
       const t = b.sec.type
       const on = t === 'B' || t === 'break' || t === 'bridge' || t === 'build' || t === 'outro' || (t === 'intro' && plan.style === 'sleepy') || (plan.style === 'sleepy' && t === 'A')
       if (!on) continue
+      if (plan.mixOut && t === 'outro' && b.k >= b.sec.bars / 2) continue
       if (!(chordChangesAt(b) || b.k === 0)) continue
       let len = 1
       while (len < plan.chordBars && bars[b.bi + len] && bars[b.bi + len].sec === b.sec) len++
@@ -362,7 +365,7 @@ export function compose(plan: SongPlan): Score {
       if (t === 'intro' && !(b.last && b.sec.bars > 1 && rb.chance(club ? 0 : 0.5))) continue
       const bm = bassMidi(b.root)
       const fade = t === 'outro' ? 1 - (0.4 * b.k) / b.sec.bars : 1
-      if (b.final) {
+      if (b.final && plan.ending !== 'mix') {
         if (plan.ending !== 'tapestop') sc.bass.push({ t: b.t0, m: bm, d: bar + plan.tail * 0.5, v: 0.9 * fade })
         continue
       }
@@ -498,7 +501,7 @@ export function compose(plan: SongPlan): Score {
         continue
       }
       let playing = t === 'A' || t === 'B' || t === 'bridge'
-      if (t === 'outro') playing = club ? b.k < b.sec.bars - 1 : b.k < Math.floor(b.sec.bars / 2)
+      if (t === 'outro') playing = plan.mixOut || (club ? b.k < b.sec.bars - 1 : b.k < Math.floor(b.sec.bars / 2))
       if (club && t === 'intro') playing = true
       if (!club && t === 'intro' && b.last && b.sec.bars > 1 && en > 0.4 && rd.chance(0.6)) {
         // pickup: hats only on the last intro bar
@@ -509,7 +512,7 @@ export function compose(plan: SongPlan): Score {
         if (plan.drums !== 'ambient' && rd.chance(club ? 0.15 : 0.35)) for (let s = 0; s < 16; s += 4) put(b.t0 + sw(s / 4), 'hat', 0.35)
         continue
       }
-      if (!playing || b.final) continue
+      if (!playing || (b.final && !plan.mixOut)) continue
       const dense = t === 'B'
       // club intros/outros: stripped back (no snare/clap in the first half of the intro)
       const sparse = club && (t === 'intro' || t === 'outro')
@@ -773,7 +776,15 @@ export function compose(plan: SongPlan): Score {
     }
   }
   const end = plan.musicLen
-  if (plan.ending === 'fade') {
+  if (plan.mixIn) {
+    sc.gain.push({ t: 0, v: 0.08, ramp: false })
+    sc.gain.push({ t: 4 * bar, v: 1, ramp: true, lin: true })
+  }
+  if (plan.mixOut) {
+    sc.gain.push({ t: end - 4 * bar, v: 1, ramp: false })
+    sc.gain.push({ t: end, v: 0.04, ramp: true, lin: true })
+    sc.gain.push({ t: end + 1.5, v: 0.0001, ramp: true })
+  } else if (plan.ending === 'fade') {
     const fs = Math.max(0, end - Math.min(4 * bar, end * 0.4))
     sc.gain.push({ t: fs, v: 1, ramp: false })
     sc.gain.push({ t: end + plan.tail * 0.5, v: 0.0001, ramp: true })

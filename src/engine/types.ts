@@ -15,7 +15,7 @@ export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909'
 export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16'
 export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub'
 export type SectionType = 'intro' | 'A' | 'B' | 'break' | 'bridge' | 'build' | 'outro'
-export type Ending = 'ring' | 'fade' | 'tapestop'
+export type Ending = 'ring' | 'fade' | 'tapestop' | 'mix'
 
 export type StyleId =
   | 'chillhop' | 'jazz' | 'sleepy' | 'boombap' | 'bossa' | 'dusk' | 'rainy'
@@ -163,6 +163,12 @@ export interface SongPlan {
   /** theme (anchor style) of the playlist block this song belongs to */
   theme: StyleId
   tone: { keys: Timbre; lead: Timbre; bass: Timbre; pad: Timbre; drums: Timbre }
+  /** beat-matched into the previous track (overlapping its outro) */
+  mixIn: boolean
+  /** the next track is beat-matched over this one's outro */
+  mixOut: boolean
+  /** title of the song this is a variation of ("more like this") */
+  likeOf?: string
 }
 
 export const DEFAULT_GEN: GenSettings = {
