@@ -66,7 +66,7 @@ function sleepTick() {
     player.fadeOut(Math.max(1, left))
   }
 }
-const sleepLabel = computed(() => (sleepAt.value ? `⏾ ${fmt(sleepLeft.value)}` : '⏾ timer'))
+const sleepLabel = computed(() => (sleepAt.value ? `☾ ${fmt(sleepLeft.value)}` : '☾ timer'))
 
 function likeThis() {
   if (ui.pinned) player.pin(null)
@@ -413,7 +413,7 @@ onBeforeUnmount(() => {
 
   <footer>
     <span>Synthesized with the Web Audio API · no samples, no servers.</span>
-    <span class="mono">space = play/pause · n = next</span>
+    <span class="mono">space = play/pause · n = next · l = more like this · k r f b s d t = jam</span>
   </footer>
 </template>
 
