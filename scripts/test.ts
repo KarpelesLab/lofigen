@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import * as wa from 'node-web-audio-api'
 Object.assign(globalThis, { OfflineAudioContext: wa.OfflineAudioContext })
-const { planMix, planSong, nextStart, MIX_BARS, TAIL } = await import('../src/engine/planner')
+const { planMix, planSong, nextStart, driftBias, MIX_BARS, TAIL } = await import('../src/engine/planner')
 const { STYLES } = await import('../src/engine/styles')
 const { DEFAULT_GEN } = await import('../src/engine/types')
 const { compose } = await import('../src/engine/composer')
@@ -29,6 +29,7 @@ const gens: [string, Gen][] = [
   ['everything', { ...DEFAULT_GEN, styles: allStyles, variety: 1 }],
   ['club', { ...DEFAULT_GEN, styles: ['techno', 'house'], songLength: 100 }],
   ['short songs', { ...DEFAULT_GEN, styles: allStyles, songLength: 40 }],
+  ['steered', { ...DEFAULT_GEN, styles: allStyles, taste: { styles: { house: 3, sleepy: -2 }, instruments: { acid: 2 }, tempo: 0.4, energy: -0.2 }, drift: 23 }],
 ]
 
 await test('loudness meter matches BS.1770 reference (997 Hz sine, one channel = -3.01 LUFS)', () => {
@@ -97,6 +98,63 @@ await test('"more like this" keeps the instruments, changes the music', () => {
   for (const k of ['keys', 'lead', 'bass', 'pad', 'kit', 'style'] as const) assert.equal(v[k], base[k], k)
   assert.equal(v.likeOf, base.title)
   assert.notEqual(v.seed, base.seed)
+})
+
+await test('no taste / no drift plans exactly the same songs as before steering existed', () => {
+  // fingerprint of the planner's choices recorded before taste/drift were added
+  const fp = (gen: Gen) => {
+    const h = createHash('sha1')
+    for (let seed = 1; seed <= 6; seed++) {
+      for (const p of planMix(seed, gen, 1800).songs)
+        h.update([p.style, p.theme, p.key, p.bpm.toFixed(6), p.keys, p.lead, p.bass, p.pad, p.energy.toFixed(6)].join(','))
+      let prev
+      for (let i = 0; i < 20; i++) {
+        const p = planSong(seed, i, gen, { prev })
+        prev = p
+        h.update([p.style, p.key, p.bpm, p.keys, p.lead, p.bass].join(','))
+      }
+    }
+    return h.digest('hex').slice(0, 16)
+  }
+  const wide = { ...DEFAULT_GEN, styles: allStyles, variety: 0.6 }
+  assert.equal(fp(DEFAULT_GEN), '032aacc5fb37787e')
+  assert.equal(fp(wide), 'c110d5c918ae0ac6')
+  // empty / neutral taste is the same as none
+  assert.equal(fp({ ...wide, taste: {} }), 'c110d5c918ae0ac6')
+  assert.equal(fp({ ...wide, taste: { styles: { jazz: 0 }, instruments: {}, tempo: 0, energy: 0 } }), 'c110d5c918ae0ac6')
+})
+
+await test('taste weights steer styles, instruments and tempo', () => {
+  const count = (gen: Gen, f: (p: ReturnType<typeof planSong>) => boolean) => {
+    let n = 0
+    for (let seed = 1; seed <= 40; seed++) for (let i = 0; i < 20; i++) n += f(planSong(seed, i, gen)) ? 1 : 0
+    return n / 800
+  }
+  const base = { ...DEFAULT_GEN, variety: 0.5 }
+  const jazz0 = count(base, (p) => p.style === 'jazz')
+  const jazzUp = count({ ...base, taste: { styles: { jazz: 3 } } }, (p) => p.style === 'jazz')
+  const jazzDown = count({ ...base, taste: { styles: { jazz: -3 } } }, (p) => p.style === 'jazz')
+  console.log(`      jazz share: neutral ${(jazz0 * 100).toFixed(0)}%, liked ${(jazzUp * 100).toFixed(0)}%, disliked ${(jazzDown * 100).toFixed(0)}%`)
+  assert.ok(jazzUp > jazz0 * 1.8 && jazzDown < jazz0 * 0.5)
+  const rh0 = count(base, (p) => p.keys === 'rhodes')
+  const rhUp = count({ ...base, taste: { instruments: { rhodes: 3 } } }, (p) => p.keys === 'rhodes')
+  assert.ok(rhUp > rh0 * 1.3, `rhodes ${rh0} -> ${rhUp}`)
+  const bpm = (gen: Gen) => planMix(3, gen, 3600).songs.reduce((a, p) => a + p.bpm, 0)
+  assert.ok(bpm({ ...base, styles: ['chillhop'], taste: { tempo: 0.5 } }) > bpm({ ...base, styles: ['chillhop'] }))
+})
+
+await test('time-of-day drift: upbeat mornings, sleepy nights, deterministic per hour', () => {
+  assert.ok(driftBias(8).tempo > 0 && driftBias(2).tempo < 0 && driftBias(8).energy > driftBias(20).energy)
+  assert.ok(driftBias(2).styles.sleepy > 1.5 && driftBias(8).styles.sleepy < 0.5 && driftBias(20).styles.dusk > 1.3)
+  const wide = { ...DEFAULT_GEN, styles: allStyles, variety: 0.5 }
+  const share = (h: number, ids: string[]) => {
+    let n = 0
+    for (let seed = 1; seed <= 30; seed++) for (let i = 0; i < 20; i++) n += ids.includes(planSong(seed, i, { ...wide, drift: h }).style) ? 1 : 0
+    return n / 600
+  }
+  const sleepy = ['sleepy', 'rainy', 'dusk']
+  assert.ok(share(2, sleepy) > share(9, sleepy) * 1.8, `${share(2, sleepy)} vs ${share(9, sleepy)}`)
+  assert.equal(JSON.stringify(planMix(5, { ...wide, drift: 21 }, 1800)), JSON.stringify(planMix(5, { ...wide, drift: 21 }, 1800)))
 })
 
 await test('rendering is deterministic, loud enough and does not clip', async () => {

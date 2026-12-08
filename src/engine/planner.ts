@@ -118,16 +118,17 @@ function buildClubStructure(rng: Rng, B: number): Section[] {
 export function themeFor(seed: number, index: number, gen: GenSettings): StyleId {
   const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
   const v = gen.variety
+  const sw = styleWeights(gen)
   const blockLen = Math.round(4 + 8 * (1 - v))
   const block = Math.floor(index / blockLen)
-  let theme = new Rng(hashSeed(seed, 'theme', 0)).pick(enabled)
+  let theme = pickW(new Rng(hashSeed(seed, 'theme', 0)), enabled, sw)
   for (let b = 1; b <= block; b++) {
     const r = new Rng(hashSeed(seed, 'theme', b))
-    if (r.chance(0.35 * (1 - v))) continue // linger on the same theme
+    if (r.chance(0.35 * (1 - v) * keepW(sw, theme))) continue // linger on the same theme
     const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
     const others = enabled.filter((x) => x !== theme)
-    if (nb.length && r.chance(0.85 - 0.5 * v)) theme = r.pick(nb)
-    else if (others.length) theme = r.pick(others)
+    if (nb.length && r.chance(0.85 - 0.5 * v)) theme = pickW(r, nb, sw)
+    else if (others.length) theme = pickW(r, others, sw)
   }
   return theme
 }
@@ -135,10 +136,117 @@ export function themeFor(seed: number, index: number, gen: GenSettings): StyleId
 function pickStyle(rng: Rng, theme: StyleId, gen: GenSettings): StyleId {
   const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
   const v = gen.variety
-  if (rng.chance(1 - v)) return theme
+  const sw = styleWeights(gen)
+  if (rng.chance((1 - v) * keepW(sw, theme))) return theme
   const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
-  if (nb.length && rng.chance(1 - v)) return rng.pick(nb)
-  return rng.pick(enabled)
+  if (nb.length && rng.chance(1 - v)) return pickW(rng, nb, sw)
+  return pickW(rng, enabled, sw)
+}
+
+// ---- live-radio steering: taste (ratings) and time-of-day drift ----
+// Both are optional GenSettings fields that only the live player sets. When
+// they are absent every pick below consumes the RNG exactly like a plain
+// pick, so seeds and exports plan the same songs as without them.
+
+type Weights = Partial<Record<StyleId, number>> | null
+
+/** one RNG draw either way: uniform without weights, weighted with them */
+function pickW<T extends string>(rng: Rng, arr: readonly T[], w: Partial<Record<T, number>> | null): T {
+  return w ? rng.weighted(arr.map((x) => [x, w[x] ?? 1] as const)) : rng.pick(arr)
+}
+/** disliked styles are less likely to keep their slot (never more likely) */
+const keepW = (w: Weights, s: StyleId) => (w ? Math.min(1, w[s] ?? 1) : 1)
+
+const tasteMul = (score: number | undefined, k: number) => Math.exp(k * clamp(score ?? 0, -4, 4))
+
+/** dayparts the drift slides through: anchor hour and energy / tempo nudges */
+const DAYPARTS: { hour: number; energy: number; tempo: number }[] = [
+  { hour: 8, energy: 0.12, tempo: 0.25 }, // morning: upbeat
+  { hour: 14, energy: 0.06, tempo: 0.1 }, // afternoon
+  { hour: 19.5, energy: -0.05, tempo: -0.1 }, // evening: dusky
+  { hour: 1.5, energy: -0.22, tempo: -0.35 }, // late night: sleepy
+]
+/** style affinity per daypart (morning, afternoon, evening, late night) */
+const DAYPART_STYLE: Record<StyleId, [number, number, number, number]> = {
+  chillhop: [1.3, 1.3, 1, 0.7],
+  jazz: [0.8, 1, 1.4, 1.1],
+  sleepy: [0.25, 0.45, 0.9, 2.4],
+  boombap: [1.1, 1.3, 1, 0.55],
+  bossa: [1.8, 1.4, 0.9, 0.5],
+  dusk: [0.45, 0.7, 1.8, 1.4],
+  rainy: [0.6, 0.8, 1.2, 1.9],
+  indie: [1.5, 1.4, 0.9, 0.4],
+  techno: [0.5, 0.8, 1.3, 0.7],
+  house: [0.9, 1.2, 1.3, 0.6],
+  dnb: [0.7, 1, 1.3, 0.7],
+  outrun: [0.5, 0.8, 1.6, 1.1],
+  funk: [1.6, 1.4, 0.9, 0.4],
+  dub: [0.9, 1.2, 1.1, 0.9],
+  chip: [1.4, 1.4, 0.8, 0.4],
+}
+
+/** blend of the two dayparts around `hour` (cyclic, linear in between) */
+function daypartMix(hour: number): [number, number][] {
+  const h = ((hour % 24) + 24) % 24
+  const order = [3, 0, 1, 2] // late night -> morning -> afternoon -> evening -> late night
+  for (let i = 0; i < order.length; i++) {
+    const a = order[i], b = order[(i + 1) % order.length]
+    const ha = DAYPARTS[a].hour, hb = DAYPARTS[b].hour + (DAYPARTS[b].hour < ha ? 24 : 0)
+    const hh = h < ha ? h + 24 : h
+    if (hh >= ha && hh < hb) {
+      const t = (hh - ha) / (hb - ha)
+      const s = 0.5 - 0.5 * Math.cos(Math.PI * t) // ease in/out
+      return [[a, 1 - s], [b, s]]
+    }
+  }
+  return [[0, 1]]
+}
+
+/** how time-of-day drift biases the radio at local `hour` (0..24) */
+export function driftBias(hour: number): { energy: number; tempo: number; styles: Record<StyleId, number> } {
+  const mix = daypartMix(hour)
+  let energy = 0, tempo = 0
+  const styles = {} as Record<StyleId, number>
+  for (const [d, w] of mix) {
+    energy += w * DAYPARTS[d].energy
+    tempo += w * DAYPARTS[d].tempo
+  }
+  for (const id of Object.keys(DAYPART_STYLE) as StyleId[]) {
+    // geometric blend so a 2.4x favourite fades smoothly into a 0.5x one
+    styles[id] = Math.exp(mix.reduce((acc, [d, w]) => acc + w * Math.log(DAYPART_STYLE[id][d]), 0))
+  }
+  return { energy, tempo, styles }
+}
+
+/** combined style weights from taste and drift, or null when neither is set */
+function styleWeights(gen: GenSettings): Weights {
+  const ts = gen.taste?.styles
+  const hasTaste = !!ts && Object.values(ts).some((x) => x)
+  if (!hasTaste && gen.drift === undefined) return null
+  const dr = gen.drift !== undefined ? driftBias(gen.drift).styles : null
+  const w: Weights = {}
+  for (const s of STYLES) w[s.id] = tasteMul(ts?.[s.id], 0.6) * (dr ? dr[s.id] : 1)
+  return w
+}
+
+/** instrument table reweighted by taste (same array back when there is none) */
+function tasteInst<T extends string>(items: [T, number][], gen: GenSettings): [T, number][] {
+  const ti = gen.taste?.instruments
+  if (!ti || !items.some(([k]) => ti[k])) return items
+  return items.map(([k, w]) => [k, w * tasteMul(ti[k], 0.5)])
+}
+
+/** energy / tempo settings after taste and drift nudges */
+function feel(gen: GenSettings): { energy: number; tempo: number } {
+  let energy = gen.energy, tempo = gen.tempo
+  if (gen.taste?.energy) energy = clamp(energy + gen.taste.energy, 0, 1)
+  if (gen.taste?.tempo) tempo = clamp(tempo + gen.taste.tempo, -1, 1)
+  if (gen.drift !== undefined) {
+    const d = driftBias(gen.drift)
+    energy = clamp(energy + d.energy, 0, 1)
+    tempo = clamp(tempo + d.tempo, -1, 1)
+  }
+  return { energy, tempo }
 }
 
 const tone = (rng: Rng): Timbre => ({ bright: rng.next(), decay: rng.next(), detune: rng.next(), character: rng.next() })
@@ -180,7 +288,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   const st = STYLE_MAP[styleId]
   const form = st.form ?? 'song'
   const cx = gen.complexity
-  const en = gen.energy
+  const { energy: en, tempo: tempoSet } = feel(gen)
 
   // beat-matched mix from the previous club track?
   const mixIn =
@@ -209,7 +317,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     const ihi = Math.min(hi, nst.bpm[1])
     if (ilo <= ihi && rng.chance(0.85)) [lo, hi] = [ilo, ihi]
   }
-  const bias = clamp(0.5 + 0.35 * gen.tempo + 0.2 * (en - 0.5) + rng.normal(0, 0.18), 0, 1)
+  const bias = clamp(0.5 + 0.35 * tempoSet + 0.2 * (en - 0.5) + rng.normal(0, 0.18), 0, 1)
   let bpm = T ? T.bpm * rng.range(0.97, 1.03) : mixIn ? prev!.bpm : lo + (hi - lo) * bias
 
   const target = pc.fit ?? clamp(gen.songLength * rng.range(0.78, 1.22), 30, 900)
@@ -229,24 +337,24 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   if (en < 0.25 && drums !== 'none' && rng.chance(0.5)) drums = 'ambient'
   if (en > 0.75 && drums === 'ambient' && rng.chance(0.6)) drums = 'halftime'
 
-  const keys = rng.weighted(st.keys)
+  const keys = rng.weighted(tasteInst(st.keys, gen))
   let comp = rng.weighted(st.comps)
   if (keys === 'distguitar') comp = 'power'
   else if (comp === 'power') comp = 'strum'
   if (keys === 'clav' && rng.chance(0.7)) comp = 'scratch'
   else if (comp === 'scratch' && keys !== 'clav' && keys !== 'guitar') comp = 'stabs'
-  const bass = rng.weighted(st.bass)
+  const bass = rng.weighted(tasteInst(st.bass, gen))
   let bassline = rng.weighted(st.basslines)
   if (bass === 'acid') bassline = 'acid'
   else if (bass === 'reese' && form === 'club') bassline = 'reese'
   else if (bassline === 'acid') bassline = 'offbeat'
   const dbl = st.doubles?.filter(([k]) => k !== keys) ?? []
-  const keys2 = dbl.length && rng.chance(0.35) ? rng.weighted(dbl) : null
+  const keys2 = dbl.length && rng.chance(0.35) ? rng.weighted(tasteInst(dbl, gen)) : null
   const tr = rng.fork('tone')
 
   const crush = rng.chance(st.crushChance) ? rng.range(0.25, 0.75) : 0
-  let lead = rng.weighted(st.leads)
-  if ((lead as string) === keys) lead = rng.weighted(st.leads)
+  let lead = rng.weighted(tasteInst(st.leads, gen))
+  if ((lead as string) === keys) lead = rng.weighted(tasteInst(st.leads, gen))
   const hasB = sections.some((s) => s.type === 'B')
   const ending: SongPlan['ending'] = mixOut
     ? 'mix'
@@ -284,7 +392,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     keys,
     lead,
     bass,
-    pad: rng.weighted(st.pads),
+    pad: rng.weighted(tasteInst(st.pads, gen)),
     drums,
     kit: rng.weighted(st.kits),
     comp,

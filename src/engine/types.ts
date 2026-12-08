@@ -199,3 +199,24 @@ export const DEFAULT_FX: FxSettings = {
   fire: 0,
   waves: 0,
 }
+
+/**
+ * Listener taste learned from 👍/👎 ratings (live radio only). Scores are
+ * log-weights: 0 = neutral, positive = more often, negative = less often.
+ */
+export interface Taste {
+  styles?: Partial<Record<StyleId, number>>
+  /** keyed by instrument id (keys, lead, bass and pad share one namespace) */
+  instruments?: Record<string, number>
+  /** -1..1 nudge added to the tempo setting */
+  tempo?: number
+  /** -1..1 nudge added to the energy setting */
+  energy?: number
+}
+
+export interface GenSettings {
+  /** live radio only: learned style / instrument / tempo / energy preferences */
+  taste?: Taste
+  /** live radio only: local hour of day (0..24) for time-of-day drift */
+  drift?: number
+}
