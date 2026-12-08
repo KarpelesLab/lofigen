@@ -1,5 +1,5 @@
 // Harmony: chord qualities, progression banks and voice-leading.
-import type { Rng } from './rng'
+import { Rng, hashSeed } from './rng'
 
 export const mtof = (m: number) => 440 * Math.pow(2, (m - 69) / 12)
 
@@ -156,6 +156,175 @@ export function pickRelatedProgression(rng: Rng, mode: ModeId, flavors: ProgFlav
   return [...avoid.slice(k), ...avoid.slice(0, k)]
 }
 
+// ------------------------------------------------------------ reharmonization
+
+/** chances (per opportunity, before the complexity scale) of each harmonic colour */
+export interface HarmColor {
+  /** V/x on the last bar of a chord held 2+ bars, or iii -> III7 style dominants */
+  secDom: number
+  /** ii–V of the next section's first chord on the last bars of a section */
+  iiV: number
+  /** modal mixture: IV -> iv, ii -> iiø in major, v -> V7 in minor */
+  borrow: number
+  /** bII7 instead of a dominant resolving down a fifth */
+  tritone: number
+}
+
+const NO_COLOR: HarmColor = { secDom: 0, iiV: 0, borrow: 0, tritone: 0 }
+const FLAVOR_COLOR: Record<ProgFlavor, HarmColor> = {
+  jazz: { secDom: 0.45, iiV: 0.5, borrow: 0.3, tritone: 0.45 },
+  bossa: { secDom: 0.35, iiV: 0.4, borrow: 0.25, tritone: 0.35 },
+  neosoul: { secDom: 0.25, iiV: 0.25, borrow: 0.3, tritone: 0.1 },
+  chill: { secDom: 0.2, iiV: 0.2, borrow: 0.3, tritone: 0 },
+  dreamy: { secDom: 0.12, iiV: 0.12, borrow: 0.35, tritone: 0 },
+  simple: { secDom: 0.1, iiV: 0.1, borrow: 0.25, tritone: 0 },
+  rock: { secDom: 0.12, iiV: 0, borrow: 0.3, tritone: 0 },
+  chip: { secDom: 0.15, iiV: 0.05, borrow: 0.15, tritone: 0 },
+  techno: NO_COLOR,
+  funk: NO_COLOR,
+  dub: NO_COLOR,
+}
+
+/** How adventurous the harmony may get for a style (club forms stay static). */
+export function harmonyColor(flavors: ProgFlavor[], complexity: number, club: boolean): HarmColor {
+  // club forms and vamp-based styles (techno, funk, dub) keep their static harmony
+  if (club || !flavors.length || FLAVOR_COLOR[flavors[0]] === NO_COLOR) return NO_COLOR
+  const out = { ...NO_COLOR }
+  let wsum = 0
+  flavors.forEach((f, i) => {
+    const w = i === 0 ? 2 : 1
+    wsum += w
+    for (const k of Object.keys(out) as (keyof HarmColor)[]) out[k] += FLAVOR_COLOR[f][k] * w
+  })
+  const s = 0.35 + Math.max(0, Math.min(1, complexity))
+  for (const k of Object.keys(out) as (keyof HarmColor)[]) out[k] = Math.min(0.9, (out[k] / wsum) * s)
+  return out
+}
+
+export interface HarmBar {
+  /** absolute pitch class of the chord root */
+  root: number
+  q: string
+  /** tonic pitch class in effect for this bar */
+  key: number
+  /** section type, and bar index within the section */
+  sec: string
+  k: number
+  /** index of the section in the song */
+  si: number
+  /** fixed chord (e.g. the final tonic), never rewritten */
+  lock?: boolean
+}
+
+const DOMINANT = new Set(['7', '9', '13', '7b9', '7#9'])
+const TRIADS = new Set(['maj', 'min', 'sus2', '5'])
+const isMinor = (q: string) => q.startsWith('m') && !q.startsWith('maj')
+const MAJORISH_MODES: ModeId[] = ['major', 'lydian', 'mixolydian']
+
+/**
+ * Colour a per-bar chord sequence in place: borrowed chords, secondary
+ * dominants, ii–V turnarounds into section changes and tritone substitutions.
+ * Decisions hash the section type and position in the progression cycle, so a
+ * repeated section is reharmonized the same way every time it comes back.
+ */
+export function reharmonize(bars: HarmBar[], mode: ModeId, color: HarmColor, seed: number, cycle: number): number {
+  if (!bars.length || (color.secDom <= 0 && color.iiV <= 0 && color.borrow <= 0 && color.tritone <= 0)) return 0
+  const roll = (p: number, ...tag: (string | number)[]) => p > 0 && new Rng(hashSeed(seed, 'harm', ...tag)).next() < p
+  const pickBy = <T>(arr: T[], ...tag: (string | number)[]) => new Rng(hashSeed(seed, 'harmpick', ...tag)).pick(arr)
+  const orig = bars.map((b) => ({ root: b.root, q: b.q }))
+  const changed = new Set<number>()
+  const set = (i: number, root: number, q: string) => {
+    if (i < 0 || i >= bars.length || bars[i].lock || changed.has(i)) return false
+    bars[i].root = ((root % 12) + 12) % 12
+    bars[i].q = q
+    changed.add(i)
+    return true
+  }
+  // slots: runs of the same chord inside one section
+  const slots: { s: number; e: number }[] = []
+  for (let i = 0; i < bars.length; i++) {
+    const last = slots[slots.length - 1]
+    if (last && bars[last.s].si === bars[i].si && orig[last.s].root === orig[i].root && orig[last.s].q === orig[i].q) last.e = i + 1
+    else slots.push({ s: i, e: i + 1 })
+  }
+  const triadic = orig.every((c) => TRIADS.has(c.q))
+  const jazzy = color.tritone > 0.15
+  const domFor = (target: string, ...tag: (string | number)[]) =>
+    triadic ? '7' : isMinor(target) ? (jazzy ? '7b9' : '7') : pickBy(jazzy ? ['13', '9', '7b9'] : ['9', '7', '13'], ...tag)
+
+  const secLen = (si: number) => bars.filter((b) => b.si === si).length
+
+  // ---- pass 1: ii–V turnarounds into the next section
+  for (let j = 0; j + 1 < slots.length; j++) {
+    const { s, e } = slots[j]
+    const n = e - s
+    const b0 = bars[s]
+    const nx = slots[j + 1]
+    const c = orig[s]
+    const T = orig[nx.s]
+    const len = secLen(b0.si)
+    if (b0.lock || bars[nx.s].si === b0.si || bars[nx.s].lock || len < 4) continue
+    if (T.q === 'm7b5' || T.root === c.root || (DOMINANT.has(c.q) && c.root === (T.root + 7) % 12)) continue
+    if (!roll(color.iiV, 'iiV', b0.sec, bars[nx.s].sec, len)) continue
+    const i2 = n >= 2 ? e - 2 : len >= 8 && bars[s - 1]?.si === b0.si && bars[s - 1].k >= 2 ? s - 1 : -1
+    if (i2 < 0) continue
+    set(i2, T.root + 2, triadic ? 'min' : isMinor(T.q) ? 'm7b5' : pickBy(['m9', 'm7', 'm11'], 'iiq', b0.sec))
+    set(e - 1, T.root + 7, domFor(T.q, 'iiVq', b0.sec))
+  }
+
+  // ---- pass 2: borrowed chords and secondary dominants (aimed at the chord that now follows)
+  for (let j = 0; j < slots.length; j++) {
+    const { s, e } = slots[j]
+    const n = e - s
+    const b0 = bars[s]
+    if (b0.lock || changed.has(e - 1)) continue
+    const c = orig[s]
+    const rel = (c.root - b0.key + 12) % 12
+    const tag = [b0.sec, b0.k % cycle, n]
+    const nx = slots[j + 1]
+    const T = nx ? { root: bars[nx.s].root, q: bars[nx.s].q } : null
+    const tRel = nx && T ? (T.root - bars[nx.s].key + 12) % 12 : -1
+
+    // modal mixture
+    if (MAJORISH_MODES.includes(mode) && rel === 5 && !isMinor(c.q) && !DOMINANT.has(c.q) && roll(color.borrow * (n >= 2 ? 1 : 0.5), 'iv', ...tag)) {
+      const q = triadic ? 'min' : pickBy(['m6', 'm7', 'm9'], 'ivq', ...tag)
+      set(n >= 2 ? e - 1 : s, c.root, q)
+      continue
+    }
+    if (mode === 'major' && rel === 2 && isMinor(c.q) && c.q !== 'm7b5' && !triadic && tRel === 7 && roll(color.borrow * 0.6, 'iiø', ...tag)) {
+      for (let i = s; i < e; i++) set(i, c.root, 'm7b5')
+      continue
+    }
+    if ((mode === 'minor' || mode === 'dorian' || mode === 'phrygian') && rel === 7 && isMinor(c.q) && tRel === 0 && roll(Math.max(color.borrow, color.secDom), 'V7', ...tag)) {
+      set(e - 1, c.root, triadic ? '7' : jazzy ? '7b9' : '7')
+      continue
+    }
+
+    // secondary dominants
+    if (!T || T.root === c.root || T.q === 'm7b5') continue
+    const finalCadence = !!nx && !!bars[nx.s].lock
+    const p = finalCadence ? Math.min(0.8, color.secDom * 1.8) : color.secDom
+    if (c.root === (T.root + 7) % 12) {
+      // already a fifth above: turn a minor chord into the dominant (iii -> III7 -> vi)
+      if (isMinor(c.q) && c.q !== 'm7b5' && rel !== 0 && roll(p, 'sdq', ...tag)) for (let i = s; i < e; i++) set(i, c.root, domFor(T.q, 'sdq', ...tag))
+    } else if ((n >= 2 || finalCadence) && roll(p, 'sd', ...tag, T.root - b0.key)) set(e - 1, T.root + 7, domFor(T.q, 'sd', ...tag))
+  }
+
+  // ---- tritone substitution of dominants resolving down a fifth
+  if (color.tritone > 0)
+    for (let i = 0; i + 1 < bars.length; i++) {
+      const b = bars[i]
+      const nb = bars[i + 1]
+      if (!DOMINANT.has(b.q) || nb.root !== (b.root + 5) % 12) continue
+      if (b.lock || nb.root === b.root) continue
+      if (!roll(color.tritone, 'tt', b.sec, b.k % cycle)) continue
+      b.root = (b.root + 6) % 12
+      b.q = triadic ? '7' : pickBy(['9', '13', '7'], 'ttq', b.sec, b.k % cycle)
+      changed.add(i)
+    }
+  return changed.size
+}
+
 export function chordPcs(root: number, quality: string): number[] {
   return (QUALITIES[quality] ?? QUALITIES.maj7).map((i) => (root + i) % 12)
 }
@@ -192,7 +361,7 @@ export function voiceChord(root: number, quality: string, prev: number[] | null,
   const score = (v: number[]) => {
     const mean = v.reduce((a, b) => a + b, 0) / v.length
     const drift = Math.abs(mean - center)
-    let c = drift * (prev ? 0.15 : 1) + Math.max(0, drift - 5) ** 2 * 0.5
+    let c = drift * (prev ? 0.4 : 1) + Math.max(0, drift - 4) ** 2 * 0.6
     for (let i = 1; i < v.length; i++) {
       const gap = v[i] - v[i - 1]
       if (gap === 1 && v[i - 1] < 60) c += 20 // muddy low cluster

@@ -1,6 +1,7 @@
 // Turns a SongPlan into concrete timed note/drum events.
 import { Rng } from './rng'
-import { MODE_SCALES, PENTATONIC, QUALITIES, chordPcs, voiceChord, type Chord } from './theory'
+import { MODE_SCALES, PENTATONIC, QUALITIES, chordPcs, harmonyColor, reharmonize, voiceChord, type Chord, type HarmBar } from './theory'
+import { STYLE_MAP } from './styles'
 import type { LeadInst, Section, SongPlan } from './types'
 
 export interface NoteEv {
@@ -102,27 +103,47 @@ export function compose(plan: SongPlan): Score {
   const lastB = [...plan.sections].reverse().find((s) => s.type === 'B')
   let prevVoicing: number[] | null = null
   const voiceRange = plan.keys === 'guitar' || plan.keys === 'clav' ? [52, 72, 62] : plan.keys === 'musicbox' || plan.keys === 'chip' ? [64, 86, 74] : plan.keys === 'stab' ? [55, 72, 62] : [55, 77, 64]
-  for (const sec of plan.sections) {
+  const harm: HarmBar[] = []
+  plan.sections.forEach((sec, si) => {
     const prog: Chord[] = sec.type === 'B' ? plan.progB : sec.type === 'bridge' ? plan.progBridge : plan.progA
     const key = (plan.key + (sec === lastB ? plan.liftLast : 0)) % 12
     for (let k = 0; k < sec.bars; k++) {
-      const bi = sec.startBar + k
-      const final = bi === plan.totalBars - 1
+      const final = sec.startBar + k === plan.totalBars - 1
       let [deg, q] = prog[Math.floor(k / plan.chordBars) % prog.length]
-      if (final && sec.type === 'outro' && (plan.ending === 'ring' || plan.ending === 'fade')) {
+      const lock = final && sec.type === 'outro' && (plan.ending === 'ring' || plan.ending === 'fade')
+      if (lock) {
         deg = 0
         q = plan.mode === 'major' || plan.mode === 'lydian' || plan.mode === 'mixolydian' ? (plan.complexity > 0.4 ? 'maj9' : 'maj7') : 'm9'
       }
-      const root = (key + deg) % 12
+      harm.push({ root: (key + deg) % 12, q, key, sec: sec.type, k, si, lock })
+    }
+  })
+  // borrowed chords, secondary dominants, ii–V turnarounds, tritone subs
+  const color = harmonyColor(STYLE_MAP[plan.style]?.flavors ?? [], plan.complexity, plan.form === 'club')
+  reharmonize(harm, plan.mode, color, plan.seed, plan.progA.length * plan.chordBars)
+  plan.sections.forEach((sec) => {
+    for (let k = 0; k < sec.bars; k++) {
+      const bi = sec.startBar + k
+      const { root, q, key } = harm[bi]
       const voicing = voiceChord(root, q, prevVoicing, voiceRange[2], voiceRange[0], voiceRange[1])
       prevVoicing = voicing
-      bars.push({ bi, k, sec, t0: bi * bar, root, q, key, voicing, nextRoot: root, last: k === sec.bars - 1, final })
+      bars.push({ bi, k, sec, t0: bi * bar, root, q, key, voicing, nextRoot: root, last: k === sec.bars - 1, final: bi === plan.totalBars - 1 })
     }
-  }
+  })
   for (let i = 0; i < bars.length; i++) bars[i].nextRoot = bars[i + 1]?.root ?? bars[i].root
 
   const club = plan.form === 'club'
   const chordChangesAt = (b: BarCtx) => !bars[b.bi - 1] || bars[b.bi - 1].root !== b.root || bars[b.bi - 1].q !== b.q
+  const modeScale = MODE_SCALES[plan.mode]
+  /** move a scale note onto an altered chord tone a semitone away (C over A7 -> C#), so borrowed/secondary chords don't rub */
+  const fitToChord = (m: number, b: BarCtx) => {
+    for (const pc of chordPcs(b.root, b.q)) {
+      if (modeScale.includes((pc - b.key + 12) % 12)) continue
+      if ((m + 1) % 12 === pc) return m + 1
+      if ((m + 11) % 12 === pc) return m - 1
+    }
+    return m
+  }
 
   // ------------------------------------------------------------ keys
   if (layers.keys) {
@@ -704,6 +725,7 @@ export function compose(plan: SongPlan): Score {
               idx = j
             }
           }
+          else m = fitToChord(m, b)
           const isLast = u + 2 * G >= nBars && i === rhythm.length - 1
           const d = (kind === 'slow' ? rh.d * 1.6 : rh.d) * (isLast ? 1.5 : 1)
           sc.lead.push({ t: b.t0 + sw(inBar) + rl.normal(0, 0.006), m, d: d * beat * 0.95, v: rl.range(0.55, 0.8) * (inBar % 1 ? 0.85 : 1) })
@@ -765,7 +787,7 @@ export function compose(plan: SongPlan): Score {
         const n = re.int(1, 4)
         for (let i = 0; i < n; i++) {
           const p = re.int(0, 8) * 0.5
-          const m = 79 + pent[re.int(0, pent.length)] + b.key - 12 * (b.key > 6 ? 1 : 0)
+          const m = fitToChord(79 + pent[re.int(0, pent.length)] + b.key - 12 * (b.key > 6 ? 1 : 0), b)
           sc.extra.push({ t: b.t0 + sw(p), m, d: 0.8 * beat, v: re.range(0.25, 0.4) })
         }
       } else if (b.k % 2 === 0) {
