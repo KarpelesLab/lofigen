@@ -337,7 +337,7 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score, stems: 
   play(plan.keys, sc.keys, keys)
   if (plan.keys2 && sc.keys2.length) {
     const k2 = part(0.6 * (KEYS_GAIN[plan.keys2] ?? 1), drive(plan.keys2, duck), 0.45, plan.keysEcho * 0.5 + 0.1)
-    play(plan.keys2, sc.keys2, k2, { ...tone.keys, character: 1 - tone.keys.character })
+    play(plan.keys2, sc.keys2, k2, { ...tone.keys, character: 1 - tone.keys.character, variant: ((tone.keys.variant ?? 0.5) + 0.37) % 1 })
   }
 
   if (sc.pad.length) {
