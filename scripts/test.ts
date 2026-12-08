@@ -92,6 +92,29 @@ await test('every style composes with notes in every enabled layer', () => {
     }
 })
 
+await test('playlist motifs come back outside the lead, without rubbing against it', () => {
+  let quoted = 0, noLead = 0, noLeadMotif = 0
+  for (let seed = 1; seed <= (FULL ? 12 : 4); seed++)
+    for (const p of planMix(seed, gens[1][1], 3600).songs) {
+      const sc = compose(p)
+      if (p.lead === 'none') {
+        noLead++
+        if (sc.motif) noLeadMotif++
+      }
+      for (const q of sc.motif?.quoted ?? []) {
+        quoted++
+        assert.ok(q.m >= 55 && q.m <= 96, `${p.style}/${p.seed}: quote note out of range ${q.m}`)
+        for (const n of sc.lead)
+          if (n.t < q.t + q.d && q.t < n.t + n.d) {
+            const gap = Math.abs(n.m - q.m)
+            assert.ok(gap > 2 && gap % 12 !== 1, `${p.style}/${p.seed}: quote rubs the lead (${q.m} vs ${n.m})`)
+          }
+      }
+    }
+  assert.ok(quoted > 0, 'no motif was ever quoted outside the lead')
+  assert.ok(!noLead || noLeadMotif > 0, 'songs without a lead never carry a playlist motif')
+})
+
 await test('"more like this" keeps the instruments, changes the music', () => {
   const base = planSong(7, 3, DEFAULT_GEN)
   const v = planSong(7, 4, DEFAULT_GEN, { template: base })

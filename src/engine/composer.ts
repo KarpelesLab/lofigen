@@ -58,6 +58,8 @@ export interface Score {
   filter: AutoPoint[]
   gain: AutoPoint[]
   tapeStopAt: number | null
+  /** the playlist motif this song plays (library index), the layers it surfaces on, and the notes quoted outside the lead */
+  motif: { lib: number; layers: ('lead' | 'extra' | 'keys')[]; quoted: NoteEv[] } | null
 }
 
 interface BarCtx {
@@ -85,14 +87,35 @@ const HOOK_REUSE = 0.45
  * `lib` is the library index, or -1.
  */
 export function songHook(plan: SongPlan, rl: Rng, density: number): { hook: Motif; lib: number } {
-  const rh = new Rng(hashSeed(plan.seed, 'hook'))
-  const lib = plan.playlistSeed === undefined ? [] : playlistMotifs(plan.playlistSeed, plan.theme)
-  if (lib.length && rh.chance(HOOK_REUSE)) {
-    // the first motif is the playlist's signature: it comes back most often
-    const i = rh.weighted(lib.map((_, j) => [j, j === 0 ? 3 : j === 1 ? 1.6 : 1] as const))
-    return { hook: varyRhythm(lib[i], rh, density), lib: i }
-  }
+  const { lib, i, rng } = borrowMotif(plan, 'hook', HOOK_REUSE)
+  if (i >= 0) return { hook: varyRhythm(lib[i], rng, density), lib: i }
   return { hook: makeMotif(rl, density), lib: -1 }
+}
+
+/** the playlist's motif library and, with chance `p`, one index from it (-1 otherwise); `rng` continues the draw */
+function borrowMotif(plan: SongPlan, label: string, p: number): { lib: Motif[]; i: number; rng: Rng } {
+  const rng = new Rng(hashSeed(plan.seed, label))
+  const lib = plan.playlistSeed === undefined ? [] : playlistMotifs(plan.playlistSeed, plan.theme)
+  if (!lib.length || !rng.chance(p)) return { lib, i: -1, rng }
+  // the first motif is the playlist's signature: it comes back most often
+  return { lib, i: rng.weighted(lib.map((_, j) => [j, j === 0 ? 3 : j === 1 ? 1.6 : 1] as const)), rng }
+}
+
+/** chance that a song whose lead plays its own hook quotes a playlist motif on the extras layer */
+const QUOTE_OWN = 0.4
+/** chance that a song without a lead carries a playlist motif on another layer */
+const QUOTE_NO_LEAD = 0.6
+
+/**
+ * A playlist motif quoted outside the lead: by songs whose lead plays its own
+ * hook (a counter-line in a gap of the lead) and by songs with no lead at all
+ * (the extras, or the top voice of the keys, carry it). Null when the lead
+ * already plays a playlist motif, or the song doesn't quote one.
+ */
+export function songQuote(plan: SongPlan): { motif: Motif; lib: number; rng: Rng } | null {
+  if (plan.lead !== 'none' && borrowMotif(plan, 'hook', HOOK_REUSE).i >= 0) return null
+  const { lib, i, rng } = borrowMotif(plan, 'quote', plan.lead === 'none' ? QUOTE_NO_LEAD : QUOTE_OWN)
+  return i < 0 ? null : { motif: varyRhythm(lib[i], rng, 0.5), lib: i, rng }
 }
 
 export function compose(plan: SongPlan): Score {
@@ -108,7 +131,7 @@ export function compose(plan: SongPlan): Score {
   const { beat, bar, swing, layers } = plan
   const swingUnit = plan.drums === 'jazz' || plan.drums === 'onedrop' ? 1 : 0.5 // beats per swing pair
   const sc: Score = {
-    keys: [], keys2: [], lead: [], bass: [], pad: [], extra: [], extraInst: 'none', drums: [], kicks: [], filter: [], gain: [], tapeStopAt: null,
+    keys: [], keys2: [], lead: [], bass: [], pad: [], extra: [], extraInst: 'none', drums: [], kicks: [], filter: [], gain: [], tapeStopAt: null, motif: null,
   }
 
   /** position in beats (straight) -> seconds offset with swing */
@@ -703,7 +726,7 @@ export function compose(plan: SongPlan): Score {
     const hi = lo + 17
     // the hook: a 2-bar motif, sometimes one of the playlist's own (see songHook)
     const density = 0.3 + 0.45 * plan.complexity
-    const hook = songHook(plan, rl, density).hook
+    const { hook, lib: hookLib } = songHook(plan, rl, density)
     // at fast tempos (dnb) phrase over 4 bars instead of 2
     const G = plan.bpm > 140 ? 2 : 1
     // development: how this song varies its hook (sequence, inversion, displacement, fragment)
@@ -827,10 +850,16 @@ export function compose(plan: SongPlan): Score {
       } else if (sec.type === 'break' && rl.chance(0.5)) playSection(sec, () => 'hook', 'slow')
       else if (sec.type === 'bridge' && rl.chance(0.6)) playSection(sec, (u) => (u % 2 === 1 ? (devA === 'inv' ? 'seq' : 'inv') : null))
     }
+    if (hookLib >= 0 && sc.lead.length) sc.motif = { lib: hookLib, layers: ['lead'], quoted: [] }
   }
 
   // ------------------------------------------------------------ extras (arp sparkles / counter line)
-  if (layers.extras && r.extra.chance(0.65)) {
+  /** a unison, a second (within `near` semitones) or a minor-ninth rub with any note of `others` sounding at the same time */
+  const clashesWith = (n: NoteEv, others: NoteEv[], near = 1) =>
+    others.some((o) => o.t < n.t + n.d && n.t < o.t + o.d && (Math.abs(o.m - n.m) <= near || Math.abs(o.m - n.m) % 12 === 1))
+  const quote = songQuote(plan)
+  const extrasOn = layers.extras && r.extra.chance(0.65)
+  if (extrasOn) {
     const re = r.extra
     const opts: LeadInst[] = plan.extras.filter((x) => x !== plan.lead && x !== plan.keys)
     sc.extraInst = opts.length ? re.pick(opts) : plan.extras[0]
@@ -838,11 +867,17 @@ export function compose(plan: SongPlan): Score {
     // vocal chops: one syncopated 2-bar motif per song (16th steps + chord-tone
     // degrees), replayed like a sampler riff and re-pitched onto each chord
     const chopSteps = [2, 3, 6, 7, 10, 11, 14, 18, 19, 22, 24, 26, 27, 30, 0, 8, 16]
-    const motif = re
+    let motif = re
       .shuffle(chopSteps.slice())
       .slice(0, re.int(4, 8))
       .sort((x, y) => x - y)
       .map((st) => ({ st, deg: re.int(0, 4), len: re.pick([0.5, 0.5, 0.75, 1, 1.5]) }))
+    // ...or, when the song quotes a playlist motif, the riff is cut from that motif's rhythm and contour
+    const motifChops = !!quote && kind === 'chops'
+    if (quote && motifChops) {
+      const s0 = Math.min(...quote.motif.map((n) => n.s))
+      motif = quote.motif.map((n) => ({ st: Math.round(n.p * 4), deg: Math.round((n.s - s0) * 0.7), len: Math.min(1.5, Math.max(0.5, n.d * 0.75)) }))
+    }
     for (const b of bars) {
       if (kind === 'chops') {
         const t = b.sec.type
@@ -854,8 +889,11 @@ export function compose(plan: SongPlan): Score {
         for (const h of motif) {
           if ((h.st >= 16) !== (half === 1)) continue
           const p = (h.st % 16) * 0.25
-          const m = ladder[h.deg % ladder.length]
-          sc.extra.push({ t: b.t0 + sw(p), m: m > 81 ? m - 12 : m, d: h.len * 0.25 * beat * 1.6, v: re.range(0.45, 0.6) })
+          // a quoted contour climbs into the next octave instead of wrapping around
+          const m = motifChops ? ladder[h.deg % ladder.length] + 12 * Math.floor(h.deg / ladder.length) : ladder[h.deg % ladder.length]
+          const n: NoteEv = { t: b.t0 + sw(p), m: m > 81 ? m - 12 : m, d: h.len * 0.25 * beat * 1.6, v: re.range(0.45, 0.6) }
+          if (motifChops && clashesWith(n, sc.lead, 2)) continue
+          sc.extra.push(n)
         }
         continue
       }
@@ -880,6 +918,116 @@ export function compose(plan: SongPlan): Score {
         const pcs = QUALITIES[b.q] ? chordPcs(b.root, b.q) : [b.root]
         const pc = re.pick(pcs.slice(1))
         sc.extra.push({ t: b.t0, m: 72 + ((pc - 0 + 12) % 12), d: 2 * bar * 0.95, v: 0.3 })
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ playlist motif quotes outside the lead
+  if (quote) {
+    const rq = quote.rng
+    const noLead = plan.lead === 'none'
+    const carrier: 'extra' | 'keys' | null =
+      sc.extraInst === 'vox' ? null : extrasOn ? 'extra' : noLead && layers.keys ? 'keys' : null
+    if (sc.extraInst === 'vox' && sc.extra.length) {
+      // the vocal-chop riff above is cut from the motif
+      sc.motif = { lib: quote.lib, layers: ['extra'], quoted: sc.extra }
+    } else if (carrier) {
+      const G = plan.bpm > 140 ? 2 : 1
+      const U = 2 * G
+      const units = (sec: Section) =>
+        Array.from({ length: Math.floor(sec.bars / U) }, (_, u) => sec.startBar + u * U).filter((s) => s + U <= plan.totalBars - 1)
+      const span = (s: number): [number, number] => [bars[s].t0, bars[s].t0 + U * bar]
+      const leadRests = (s: number) => {
+        const [a, z] = span(s)
+        return !sc.lead.some((n) => n.t < z && n.t + n.d > a - 0.05)
+      }
+      let starts: number[] = []
+      const firstA = plan.sections.find((x) => x.type === 'A')
+      if (!noLead) {
+        // a counter-line in one or two of the lead's rests: the last chorus, the bridge, a break, a later verse, the outro
+        const w: Record<string, number> = { B: 0, bridge: 3, break: 2, outro: 2, A: 1.5, intro: 0, build: 0 }
+        const cand: [number, number][] = []
+        for (const sec of plan.sections) {
+          const wt = sec === lastB ? 3 : sec === firstA ? 0 : w[sec.type]
+          units(sec).forEach((s, u) => {
+            if (wt > 0 && leadRests(s) && (sec.type !== 'outro' || u === 0)) cand.push([s, wt])
+          })
+        }
+        for (let n = rq.chance(0.4) ? 2 : 1; n > 0 && cand.length; n--) {
+          const s = rq.weighted(cand)
+          starts.push(s)
+          cand.splice(cand.findIndex(([x]) => x === s), 1)
+        }
+      } else {
+        // no lead: the motif comes in where a lead would sing it (keys: only in the quieter break / bridge)
+        for (const sec of plan.sections) {
+          const us = units(sec)
+          if (sec.type === 'break' || sec.type === 'bridge') starts.push(...us.slice(0, 1))
+          else if (sec === lastB && carrier === 'extra') starts.push(...us.filter((_, u) => u % 2 === 0))
+        }
+        if (!starts.length) {
+          const sec = lastB ?? [...plan.sections].reverse().find((x) => x.type === 'A')
+          if (sec) starts = units(sec).filter((_, u) => u % 2 === 0).slice(0, 2)
+        }
+      }
+      starts.sort((a, b) => a - b)
+
+      const scaleIv = PENTATONIC[plan.mode]
+      const high = ['bell', 'musicbox', 'kalimba', 'chiplead'].includes(sc.extraInst)
+      const quoted: NoteEv[] = []
+      for (const s0 of starts) {
+        const b0 = bars[s0]
+        const sec = b0.sec
+        const unitBars = bars.slice(s0, s0 + U)
+        // register: extras in their own range; keys sing just above the top of their voicings
+        const lo = carrier === 'keys' ? Math.max(...unitBars.map((b) => Math.max(...b.voicing))) + 3 : high ? 72 : 62
+        const hi = lo + 14
+        if (hi > 98) continue
+        const notes: number[] = []
+        for (let m = lo - 7; m <= hi + 7; m++) if (scaleIv.includes((m - b0.key + 120) % 12)) notes.push(m)
+        const ss = quote.motif.map((n) => n.s)
+        const [minS, maxS] = [Math.min(...ss), Math.max(...ss)]
+        const pcs0 = chordPcs(b0.root, b0.q)
+        let anchor = -1
+        let bc = Infinity
+        for (let a = -minS; a + maxS < notes.length; a++) {
+          const [l, h] = [notes[a + minS], notes[a + maxS]]
+          const c = Math.abs((l + h) / 2 - (lo + hi) / 2) * 0.5 + Math.max(0, lo - l) * 3 + Math.max(0, h - hi) * 2 + (pcs0.includes(notes[a] % 12) ? 0 : 4)
+          if (c < bc) [bc, anchor] = [c, a]
+        }
+        if (anchor < 0) continue
+        const [a, z] = span(s0)
+        if (carrier === 'extra') sc.extra = sc.extra.filter((n) => n.t + n.d <= a || n.t >= z)
+        const against = carrier === 'keys' ? [...sc.lead, ...sc.keys] : sc.lead
+        quote.motif.forEach((mn, i) => {
+          const P = mn.p * G
+          const barOff = Math.floor(P / 4)
+          const b = bars[s0 + barOff]
+          if (!b || b.sec !== sec || b.final) return
+          const inBar = P - barOff * 4
+          const pcs = chordPcs(b.root, b.q)
+          let m = notes[Math.max(0, Math.min(notes.length - 1, anchor + mn.s))]
+          if (inBar === 0 || inBar === 2 || mn.d * G >= 1.5) {
+            // strong beats and long notes on the nearest chord tone
+            const near = [0, -1, 1, -2, 2, -3, 3].map((k) => m + k).find((x) => pcs.includes(((x % 12) + 12) % 12))
+            if (near !== undefined) m = near
+          } else m = fitToChord(m, b)
+          const last = i === quote.motif.length - 1
+          const t = b.t0 + sw(inBar) + rq.normal(0, 0.005)
+          const n: NoteEv = {
+            t,
+            m,
+            d: Math.min(mn.d * G * beat * (last ? 1.4 : 0.92), z - t),
+            v: (carrier === 'keys' ? 0.5 : 0.55) * rq.range(0.88, 1) * (inBar % 1 ? 0.88 : 1),
+            pan: carrier === 'keys' ? 0.25 : undefined,
+          }
+          if (!clashesWith(n, against)) quoted.push(n)
+        })
+      }
+      if (quoted.length) {
+        ;(carrier === 'keys' ? sc.keys : sc.extra).push(...quoted)
+        if (carrier === 'extra') sc.extra.sort((x, y) => x.t - y.t)
+        sc.motif = { lib: quote.lib, layers: [carrier], quoted }
       }
     }
   }
