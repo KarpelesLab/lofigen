@@ -164,6 +164,7 @@ const INST: Record<string, string> = {
   stab: 'Synth stabs', pluck: 'Pluck synth', chip: 'Square wave', harp: 'Harp', marimba: 'Marimba', distlead: 'Lead guitar',
   supersaw: 'Supersaw', brass: 'Synth brass', melodica: 'Melodica', chiplead: 'Pulse lead', kalimba: 'Kalimba', sax: 'Sax', vox: 'Vocal',
   acid: 'Acid 303', reese: 'Reese bass', pick: 'Picked bass', slap: 'Slap bass', chipbass: 'Triangle bass',
+  epiano: 'FM e-piano', cleangtr: 'Chorus guitar', koto: 'Koto', shakuhachi: 'Shakuhachi', dxbass: 'FM bass', logdrum: 'Log drum',
 }
 const instruments = (p: SongPlan) =>
   [INST[p.keys] + (p.keys2 ? ` + ${INST[p.keys2].toLowerCase()}` : ''), p.lead !== 'none' ? INST[p.lead] : null, INST[p.bass]].filter(Boolean).join(' · ')

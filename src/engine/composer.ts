@@ -6,6 +6,7 @@ import {
 } from './theory'
 import { STYLE_MAP } from './styles'
 import type { LeadInst, Section, SongPlan } from './types'
+import { grooveBass, grooveDrums, grooveKeys } from './grooves'
 
 export interface NoteEv {
   t: number
@@ -336,6 +337,8 @@ export function compose(plan: SongPlan): Score {
           }
           break
         }
+        default:
+          grooveKeys(comp, { plan, b, bars, sw, rng: rk, vel, chord: addChord, note: (e) => sc.keys.push(e) })
       }
     }
   }
@@ -495,6 +498,8 @@ export function compose(plan: SongPlan): Score {
           if (rb.chance(0.15 * plan.complexity)) sc.bass.push({ t: b.t0 + sw(3.5), m: tones[3] + 12, d: 0.3 * beat, v: 0.45 })
           break
         }
+        default:
+          grooveBass(line, { plan, b, bars, sw, rng: rb, fade, bassMidi, note: (e) => sc.bass.push(e) })
       }
     }
   }
@@ -668,6 +673,8 @@ export function compose(plan: SongPlan): Score {
           if (rd.chance(0.3)) put(b.t0 + sw(3.5), 'rim', 0.5)
           break
         }
+        default:
+          grooveDrums(feel, { plan, b, bars, sw, rng: rd, put, events: sc.drums, dense, sparse, bare, dropout, fillBar })
       }
       if (fillBar && ['rock', 'outrun', 'funk', 'breakbeat'].includes(feel)) {
         const n = rd.pick([4, 6, 8])
