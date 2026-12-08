@@ -111,6 +111,7 @@ export interface FxSettings {
   rain: number
   fire: number
   waves: number
+  night: number
 }
 
 export interface Section {
@@ -206,6 +207,7 @@ export const DEFAULT_FX: FxSettings = {
   rain: 0,
   fire: 0,
   waves: 0,
+  night: 0,
 }
 
 /**

@@ -6,7 +6,7 @@ import { crushCurve, getIR, tanhCurve } from './samples'
 import { getAmbience, type AmbienceId } from './ambience'
 import type { FxSettings } from './types'
 
-const AMBIENCES: AmbienceId[] = ['vinyl', 'rain', 'fire', 'waves']
+const AMBIENCES: AmbienceId[] = ['vinyl', 'rain', 'fire', 'waves', 'night']
 
 const lfoCache = new WeakMap<BaseAudioContext, Map<number, AudioBuffer>>()
 

@@ -1,4 +1,4 @@
-// Procedurally generated ambience beds (vinyl, rain, fireplace, ocean), rendered
+// Procedurally generated ambience beds (vinyl, rain, fireplace, ocean, crickets), rendered
 // once per sample rate into seamless stereo loops that the master chain plays.
 //
 // Each bed is built from discrete events (drops, crackles, wave breaks, dust
@@ -12,7 +12,7 @@ import { hashSeed, Rng } from './rng'
 
 type Buf = Float32Array
 
-export type AmbienceId = 'vinyl' | 'rain' | 'fire' | 'waves'
+export type AmbienceId = 'vinyl' | 'rain' | 'fire' | 'waves' | 'night'
 
 const TWO_PI = 2 * Math.PI
 /** control-rate block length in samples */
@@ -267,7 +267,7 @@ function genVinyl(rng: Rng, sr: number, n: number): [Buf, Buf] {
   for (let k = 0; k < nc; k++) {
     const ph = (k / crs / rev + ph0) % 1
     const s = (0.5 + 0.5 * Math.cos(TWO_PI * ph)) ** 6
-    swish[k] = 0.006 * s
+    swish[k] = 0.01 * s
     hiss[k] = 0.016 * (1 + 0.25 * s)
   }
   band(mono, hiss, sr, { seed: 11, mode: 'lp', fc: 7500, q: 0.6, hp: 1200 })
@@ -277,7 +277,7 @@ function genVinyl(rng: Rng, sr: number, n: number): [Buf, Buf] {
   band(L, side, sr, { seed: 13, mode: 'lp', fc: 9000, hp: 2000 })
   band(R, side, sr, { seed: 14, mode: 'lp', fc: 9000, hp: 2000 })
   // low surface rumble
-  const rum = new Float32Array(nc).fill(0.2)
+  const rum = new Float32Array(nc).fill(0.1)
   band(mono, rum, sr, { seed: 15, mode: 'lp', fc: 30, q: 0.8, hp: 6 })
 
   // ticks: unipolar decays (high-passed below) of varying sharpness
@@ -594,6 +594,93 @@ function genWaves(rng: Rng, sr: number, n: number): [Buf, Buf] {
   return [L, R]
 }
 
+// ---------------------------------------------------------------- summer night
+
+function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
+  const nc = n / CR
+  const crs = sr / CR
+  const dur = n / sr
+  const L = new Float32Array(n)
+  const R = new Float32Array(n)
+
+  // still night air: a faint, dark hush
+  const am = wobble(rng, nc, crs, 0.05)
+  const air = new Float32Array(nc)
+  for (let k = 0; k < nc; k++) air[k] = 0.03 * Math.exp(0.3 * am[k])
+  band(L, air, sr, { seed: 61, mode: 'lp', fc: 500, q: 0.6, hp: 50 })
+  band(R, air, sr, { seed: 62, mode: 'lp', fc: 500, q: 0.6, hp: 50 })
+
+  // tree crickets far off: a soft continuous trill that swells and fades.
+  // Whole numbers of cycles per loop keep the loop point seamless.
+  for (let c = rng.int(1, 3); c > 0; c--) {
+    const f = Math.round(rng.range(2300, 3100) * dur) / dur
+    const rate = Math.round(rng.range(35, 55) * dur) / dur
+    const [gl, gr] = pan(rng.range(-0.8, 0.8))
+    const sw = wobble(rng, nc, crs, 0.07)
+    const amp = 0.012 * rng.range(0.6, 1)
+    // phasors rotated per sample, re-synced exactly at every block
+    const wc = Math.cos((TWO_PI * f) / sr)
+    const ws = Math.sin((TWO_PI * f) / sr)
+    const rc = Math.cos((TWO_PI * rate) / sr)
+    const rs = Math.sin((TWO_PI * rate) / sr)
+    for (let k = 0; k < nc; k++) {
+      const e = amp * Math.exp(0.7 * sw[k])
+      const t0 = (k * CR) / sr
+      let c1 = Math.cos(TWO_PI * f * t0)
+      let s1 = Math.sin(TWO_PI * f * t0)
+      let c2 = Math.cos(TWO_PI * rate * t0)
+      let s2 = Math.sin(TWO_PI * rate * t0)
+      for (let i = k * CR; i < (k + 1) * CR; i++) {
+        const pulse = s2 > 0 ? s2 * s2 : 0
+        const v = e * pulse * s1 * (1 + 0.12 * c1) // + a touch of 2nd harmonic
+        L[i] += v * gl
+        R[i] += v * gr
+        const c = c1 * wc - s1 * ws
+        s1 = s1 * wc + c1 * ws
+        c1 = c
+        const d = c2 * rc - s2 * rs
+        s2 = s2 * rc + c2 * rs
+        c2 = d
+      }
+    }
+  }
+
+  // field crickets: chirps of a few pulses, each with its own pitch, tempo and spot
+  for (let c = rng.int(3, 6); c > 0; c--) {
+    const f = rng.range(3900, 5200)
+    const [gl, gr] = pan(rng.range(-0.9, 0.9))
+    const amp = 0.06 * rng.range(0.25, 1) ** 1.5
+    const pulses = rng.int(3, 6)
+    const pl = rng.range(0.012, 0.02)
+    const pg = rng.range(0.01, 0.018)
+    const period = rng.range(0.35, 0.9)
+    let active = rng.chance(0.8)
+    let until = rng.range(4, 20)
+    for (let t = rng.range(0, period); t < dur; t += period * rng.range(0.94, 1.06)) {
+      if (t > until) {
+        active = !active
+        until = t + (active ? rng.range(6, 25) : rng.range(1.5, 6))
+      }
+      if (!active) continue
+      const a = amp * rng.range(0.8, 1)
+      for (let j = 0; j < pulses; j++) {
+        const i0 = Math.floor((t + j * (pl + pg)) * sr)
+        const N = Math.floor(pl * sr)
+        let ph = 0
+        for (let m = 0; m < N; m++) {
+          const x = m / N
+          ph += (TWO_PI * f * (1 - 0.03 * x)) / sr
+          const v = a * Math.sin(Math.PI * x) ** 1.5 * (Math.sin(ph) + 0.08 * Math.sin(2 * ph))
+          const k = (i0 + m) % n
+          L[k] += v * gl
+          R[k] += v * gr
+        }
+      }
+    }
+  }
+  return [L, R]
+}
+
 // ---------------------------------------------------------------- cache + levels
 
 /** len: loop seconds; lufs: level; ceil: transient ceiling (soft knee at half of it) */
@@ -603,6 +690,7 @@ const AMB: Record<AmbienceId, { len: number; lufs: number; ceil: number; gen: (r
   rain: { len: 32, lufs: -20, ceil: 0.4, gen: genRain },
   fire: { len: 30, lufs: -20, ceil: 0.3, gen: genFire },
   waves: { len: 45, lufs: -20, ceil: 0.5, gen: genWaves },
+  night: { len: 36, lufs: -23, ceil: 0.4, gen: genNight },
 }
 
 const ambCache = new Map<string, [Buf, Buf]>()
