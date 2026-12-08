@@ -42,6 +42,10 @@ export class Master {
   private crushWet: GainNode
   private crusher: WaveShaperNode
   private lp: BiquadFilterNode
+  private auto: BiquadFilterNode
+  private autoDepth: GainNode
+  private chorusG: GainNode
+  private chorusDepth: GainNode[]
   private spaceG: GainNode
   private echo: DelayNode
   private echoFb: GainNode
@@ -100,8 +104,14 @@ export class Master {
     this.lp.Q.value = 0.6
     crushSum.connect(hp).connect(this.lp)
 
+    // auto-filter: slow resonant low-pass sweep (16 s cycle)
+    this.auto = ctx.createBiquadFilter()
+    this.auto.type = 'lowpass'
+    this.auto.frequency.automationRate = 'k-rate'
+    this.autoDepth = g(0)
+    lfo(ctx, 1 / 16, offset).connect(this.autoDepth).connect(this.auto.frequency)
     const pre = g()
-    this.lp.connect(pre)
+    this.lp.connect(this.auto).connect(pre)
     const wIn = g()
     pre.connect(wIn)
 
@@ -129,6 +139,21 @@ export class Master {
     this.echoG = g(0)
     pre.connect(eHp).connect(this.echo).connect(eLp).connect(this.echoFb).connect(this.echo)
     eLp.connect(this.echoG).connect(wIn)
+
+    // chorus: two modulated short delays panned apart
+    this.chorusG = g(0)
+    this.chorusDepth = []
+    for (const [pan, phase] of [[-0.8, 0], [0.8, 0.45]] as const) {
+      const d = ctx.createDelay(0.05)
+      d.delayTime.value = 0.014
+      const dg = g(0)
+      lfo(ctx, 0.8, offset + phase).connect(dg).connect(d.delayTime)
+      this.chorusDepth.push(dg)
+      const p = ctx.createStereoPanner()
+      p.pan.value = pan
+      pre.connect(d).connect(p).connect(this.chorusG)
+    }
+    this.chorusG.connect(wIn)
 
     // stereo width (M/S via L/R matrix)
     const split = ctx.createChannelSplitter(2)
@@ -218,6 +243,12 @@ export class Master {
     this.param(this.crushDry.gain, 1 - c, now)
     this.param(this.lp.frequency, Math.min(muffleHz(f.muffle), 20000 - 13500 * f.crush), now, 0.08)
 
+    const sw = Math.min(1, f.sweep * 3)
+    this.param(this.auto.frequency, 20000 * (1 - sw) + 2600 * sw, now, 0.2)
+    this.param(this.autoDepth.gain, 2200 * sw, now, 0.2)
+    this.param(this.auto.Q, 0.7 + 5 * f.sweep, now)
+    this.param(this.chorusG.gain, 0.7 * f.chorus, now)
+    for (const d of this.chorusDepth) this.param(d.gain, 0.004 * f.chorus, now)
     this.param(this.spaceG.gain, 0.9 * f.space, now)
     this.param(this.echoG.gain, 0.5 * f.echo, now)
     this.param(this.echoFb.gain, 0.25 + 0.35 * f.echo, now)
@@ -228,7 +259,7 @@ export class Master {
     this.param(this.wCross[0].gain, (1 - w) / 2, now)
     this.param(this.wCross[1].gain, (1 - w) / 2, now)
 
-    for (const id of AMBIENCES) this.param(this.amb[id].gain, 1.4 * f[id] * f[id], now, 0.2)
+    for (const id of AMBIENCES) this.param(this.amb[id].gain, id === 'vinyl' ? 1.6 * f.vinyl : 1.4 * f[id] * f[id], now, 0.2)
     this.param(this.vol.gain, 1.15 * f.volume, now)
   }
 }

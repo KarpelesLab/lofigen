@@ -22,6 +22,10 @@ export const QUALITIES: Record<string, number[]> = {
   m7b5: [0, 3, 6, 10],
   add9: [0, 4, 7, 14],
   madd9: [0, 3, 7, 14],
+  maj: [0, 4, 7],
+  min: [0, 3, 7],
+  sus2: [0, 2, 7],
+  '5': [0, 7, 12],
 }
 
 /** "simple" fallbacks used when complexity is low */
@@ -31,7 +35,7 @@ const SIMPLIFY: Record<string, string> = {
 }
 
 export type Chord = [degree: number, quality: string]
-export type ModeId = 'major' | 'minor' | 'dorian' | 'mixolydian' | 'lydian'
+export type ModeId = 'major' | 'minor' | 'dorian' | 'mixolydian' | 'lydian' | 'phrygian'
 
 export const MODE_SCALES: Record<ModeId, number[]> = {
   major: [0, 2, 4, 5, 7, 9, 11],
@@ -39,6 +43,7 @@ export const MODE_SCALES: Record<ModeId, number[]> = {
   dorian: [0, 2, 3, 5, 7, 9, 10],
   mixolydian: [0, 2, 4, 5, 7, 9, 10],
   lydian: [0, 2, 4, 6, 7, 9, 11],
+  phrygian: [0, 1, 3, 5, 7, 8, 10],
 }
 export const PENTATONIC: Record<ModeId, number[]> = {
   major: [0, 2, 4, 7, 9],
@@ -46,9 +51,10 @@ export const PENTATONIC: Record<ModeId, number[]> = {
   dorian: [0, 3, 5, 7, 10],
   mixolydian: [0, 2, 4, 7, 9],
   lydian: [0, 2, 4, 7, 9],
+  phrygian: [0, 3, 5, 7, 10],
 }
 
-export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa'
+export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa' | 'rock' | 'techno' | 'funk' | 'dub' | 'chip'
 
 interface ProgEntry {
   mode: ModeId
@@ -95,6 +101,35 @@ const PROGS: ProgEntry[] = [
   // ---- lydian
   { mode: 'lydian', flavors: ['dreamy'], chords: [[0, 'maj7#11'], [2, '9'], [0, 'maj9'], [2, '9']] },
   { mode: 'lydian', flavors: ['dreamy', 'chill'], chords: [[0, 'maj9'], [2, 'add9'], [11, 'm7'], [9, 'm9']] },
+  // ---- rock
+  { mode: 'major', flavors: ['rock', 'chip'], chords: [[0, 'maj'], [7, 'maj'], [9, 'min'], [5, 'maj']] },
+  { mode: 'major', flavors: ['rock', 'chip'], chords: [[0, 'maj'], [5, 'maj'], [9, 'min'], [7, 'maj']] },
+  { mode: 'major', flavors: ['rock'], chords: [[5, 'maj'], [0, 'maj'], [7, 'maj'], [9, 'min']] },
+  { mode: 'major', flavors: ['rock', 'simple'], chords: [[0, 'sus2'], [9, 'min'], [5, 'add9'], [7, 'sus2']] },
+  { mode: 'mixolydian', flavors: ['rock'], chords: [[0, 'maj'], [10, 'maj'], [5, 'maj'], [0, 'maj']] },
+  { mode: 'minor', flavors: ['rock', 'chip'], chords: [[0, 'min'], [8, 'maj'], [3, 'maj'], [10, 'maj']] },
+  { mode: 'minor', flavors: ['rock', 'chip'], chords: [[0, 'min'], [10, 'maj'], [8, 'maj'], [10, 'maj']] },
+  { mode: 'dorian', flavors: ['rock'], chords: [[0, 'min'], [5, 'maj'], [0, 'min'], [5, 'maj']] },
+  // ---- techno / house (vamps)
+  { mode: 'minor', flavors: ['techno'], chords: [[0, 'm7'], [0, 'm7'], [0, 'm7'], [0, 'm7']] },
+  { mode: 'minor', flavors: ['techno'], chords: [[0, 'm9'], [0, 'm9'], [8, 'maj7'], [10, '7sus']] },
+  { mode: 'phrygian', flavors: ['techno'], chords: [[0, 'm7'], [1, 'maj7'], [0, 'm7'], [1, 'maj7']] },
+  { mode: 'phrygian', flavors: ['techno', 'dub'], chords: [[0, 'min'], [0, 'min'], [1, 'maj'], [0, 'min']] },
+  { mode: 'dorian', flavors: ['techno', 'funk'], chords: [[0, 'm9'], [0, 'm9'], [5, '9'], [5, '9']] },
+  { mode: 'minor', flavors: ['techno', 'dreamy'], chords: [[0, 'm9'], [3, 'maj9'], [0, 'm9'], [3, 'maj9']] },
+  // ---- funk
+  { mode: 'mixolydian', flavors: ['funk'], chords: [[0, '9'], [0, '9'], [5, '9'], [0, '9']] },
+  { mode: 'dorian', flavors: ['funk'], chords: [[0, 'm7'], [0, 'm7'], [5, '9'], [5, '9']] },
+  { mode: 'mixolydian', flavors: ['funk'], chords: [[0, '7#9'], [0, '7#9'], [5, '9'], [7, '9']] },
+  { mode: 'dorian', flavors: ['funk', 'neosoul'], chords: [[0, 'm11'], [3, 'maj7'], [5, '13'], [5, '7sus']] },
+  // ---- dub / reggae
+  { mode: 'minor', flavors: ['dub'], chords: [[0, 'min'], [0, 'min'], [5, 'min'], [7, 'min']] },
+  { mode: 'minor', flavors: ['dub'], chords: [[0, 'm7'], [10, 'maj'], [0, 'm7'], [10, 'maj']] },
+  { mode: 'major', flavors: ['dub'], chords: [[0, 'maj'], [5, 'maj'], [7, 'maj'], [5, 'maj']] },
+  { mode: 'dorian', flavors: ['dub'], chords: [[0, 'm7'], [5, 'maj'], [0, 'm7'], [5, 'maj']] },
+  // ---- chip
+  { mode: 'major', flavors: ['chip'], chords: [[0, 'maj'], [9, 'min'], [2, 'min'], [7, 'maj']] },
+  { mode: 'minor', flavors: ['chip'], chords: [[0, 'min'], [5, 'min'], [7, 'maj'], [0, 'min']] },
 ]
 
 export function pickProgression(rng: Rng, flavors: ProgFlavor[], mode: ModeId | null, complexity: number): { mode: ModeId; chords: Chord[] } {

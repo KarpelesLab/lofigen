@@ -71,11 +71,14 @@ export interface Kit {
   ride: Buf[]
   brush: Buf[]
   perc: Buf[]
+  crash: Buf[]
+  clap: Buf[]
+  tom: Buf[]
 }
 
 interface KitParams {
   kick: { f0: number; sweep: number; tau: number; decay: number; drive: number; click: number; len: number }
-  snare: 'acoustic' | 'soft' | 'brush' | 'clap' | 'crisp'
+  snare: 'acoustic' | 'soft' | 'brush' | 'clap' | 'crisp' | 'chip'
   hatDecay: number
   hatTone: number
 }
@@ -86,6 +89,10 @@ const KITS: Record<KitId, KitParams> = {
   jazz: { kick: { f0: 58, sweep: 45, tau: 0.025, decay: 0.16, drive: 1.0, click: 0.05, len: 0.35 }, snare: 'brush', hatDecay: 0.025, hatTone: 6000 },
   '808': { kick: { f0: 44, sweep: 70, tau: 0.04, decay: 0.55, drive: 1.3, click: 0.08, len: 0.9 }, snare: 'clap', hatDecay: 0.014, hatTone: 8500 },
   tight: { kick: { f0: 54, sweep: 110, tau: 0.03, decay: 0.15, drive: 1.8, click: 0.22, len: 0.35 }, snare: 'crisp', hatDecay: 0.015, hatTone: 9000 },
+  rock: { kick: { f0: 56, sweep: 130, tau: 0.025, decay: 0.2, drive: 2.2, click: 0.3, len: 0.45 }, snare: 'acoustic', hatDecay: 0.03, hatTone: 6500 },
+  '909': { kick: { f0: 50, sweep: 160, tau: 0.035, decay: 0.32, drive: 2.6, click: 0.2, len: 0.55 }, snare: 'crisp', hatDecay: 0.022, hatTone: 8000 },
+  break: { kick: { f0: 52, sweep: 100, tau: 0.03, decay: 0.18, drive: 2.0, click: 0.25, len: 0.4 }, snare: 'crisp', hatDecay: 0.025, hatTone: 7000 },
+  chip: { kick: { f0: 50, sweep: 140, tau: 0.04, decay: 0.15, drive: 1, click: 0, len: 0.3 }, snare: 'chip', hatDecay: 0.02, hatTone: 6000 },
 }
 
 function makeKick(rng: Rng, sr: number, p: KitParams['kick']): Buf {
@@ -124,6 +131,9 @@ function makeSnare(rng: Rng, sr: number, kind: KitParams['snare']): Buf {
         break
       case 'crisp':
         v = 0.7 * nz[i] * Math.exp(-t / 0.08) + 0.45 * Math.sin(2 * Math.PI * tone * t) * Math.exp(-t / 0.035)
+        break
+      case 'chip':
+        v = (Math.floor(nz[i] * 6) / 6) * Math.exp(-t / 0.07)
         break
       case 'clap': {
         let e = 0
@@ -221,6 +231,45 @@ function makePerc(rng: Rng, sr: number): Buf {
   return edges(normalize(y, 0.85), sr, 0.3)
 }
 
+function makeCrash(rng: Rng, sr: number): Buf {
+  const n = Math.floor(2.4 * sr)
+  const mt = metallic(rng, sr, n, 470)
+  const nz = noise(rng, n)
+  const y = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    y[i] = (0.45 * mt[i] + 0.55 * nz[i]) * Math.exp(-t / 0.75) * Math.min(1, t / 0.002)
+  }
+  filt(y, 'hp', 2500, 0.7, sr)
+  filt(y, 'lp', 12000, 0.7, sr)
+  return edges(normalize(y, 0.75), sr, 0.4)
+}
+
+function makeClap(rng: Rng, sr: number): Buf {
+  return makeSnare(rng, sr, 'clap')
+}
+
+function makeTom(rng: Rng, sr: number, chip: boolean): Buf {
+  const n = Math.floor(0.5 * sr)
+  const y = new Float32Array(n)
+  const f = rng.range(105, 125)
+  let ph = 0
+  const nz = filt(noise(rng, n), 'lp', 3000, 0.7, sr)
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    ph += (2 * Math.PI * f * (1 + 0.6 * Math.exp(-t / 0.03))) / sr
+    const osc = chip ? (Math.sin(ph) > 0 ? 0.7 : -0.7) : Math.sin(ph)
+    y[i] = osc * Math.exp(-t / 0.2) + 0.15 * nz[i] * Math.exp(-t / 0.01)
+  }
+  return edges(normalize(y, 0.85), sr, 0.3)
+}
+
+/** NES-style: quantise a buffer to a few levels */
+function bitify(b: Buf, levels = 8): Buf {
+  for (let i = 0; i < b.length; i++) b[i] = Math.round(b[i] * levels) / levels
+  return b
+}
+
 const kitCache = new Map<string, Kit>()
 
 export function getKit(id: KitId, sr: number): Kit {
@@ -240,7 +289,11 @@ export function getKit(id: KitId, sr: number): Kit {
     ride: rr(() => makeRide(rng, sr), 2),
     brush: rr(() => makeBrush(rng, sr), 3),
     perc: rr(() => makePerc(rng, sr), 3),
+    crash: rr(() => makeCrash(rng, sr), 2),
+    clap: rr(() => makeClap(rng, sr), 3),
+    tom: rr(() => makeTom(rng, sr, id === 'chip'), 1),
   }
+  if (id === 'chip') for (const k of Object.keys(kit) as (keyof Kit)[]) kit[k] = kit[k].map((b) => bitify(b, k === 'kick' ? 6 : 4))
   kitCache.set(ck, kit)
   return kit
 }
@@ -415,7 +468,7 @@ export function getAmbience(id: AmbienceId, sr: number): [Buf, Buf] {
   const R = loopify(gen(new Rng(0xb22 + id.length * 53), sr, n), sr)
   // vinyl crackle is mostly mono-ish on a real record
   if (id === 'vinyl') for (let i = 0; i < L.length; i++) { const m = (L[i] + R[i]) * 0.5; L[i] = m * 0.8 + L[i] * 0.2; R[i] = m * 0.8 + R[i] * 0.2 }
-  const target = { vinyl: 0.05, rain: 0.06, fire: 0.06, waves: 0.07 }[id]
+  const target = { vinyl: 0.03, rain: 0.06, fire: 0.06, waves: 0.07 }[id]
   let s = 0
   for (let i = 0; i < L.length; i++) s += L[i] * L[i] + R[i] * R[i]
   const rms = Math.sqrt(s / (2 * L.length))

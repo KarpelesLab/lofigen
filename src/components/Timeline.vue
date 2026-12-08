@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { SongPlan } from '../engine/types'
 
 const props = defineProps<{ plan: SongPlan; elapsed: number }>()
-const NAMES: Record<string, string> = { intro: 'intro', A: 'verse', B: 'hook', break: 'break', bridge: 'bridge', outro: 'outro' }
+const NAMES: Record<string, string> = { intro: 'intro', A: 'verse', B: 'hook', break: 'break', bridge: 'bridge', build: 'build', outro: 'outro' }
 const segs = computed(() =>
   props.plan.sections.map((s) => ({ ...s, name: NAMES[s.type], w: (s.bars / props.plan.totalBars) * 100 })),
 )
@@ -46,6 +46,10 @@ const pos = computed(() => Math.max(0, Math.min(1, props.elapsed / props.plan.mu
 .t-B {
   background: var(--accent-soft);
   color: var(--accent);
+}
+.t-build {
+  background: color-mix(in srgb, var(--accent) 30%, var(--ink-3));
+  color: var(--paper);
 }
 .t-break,
 .t-bridge {

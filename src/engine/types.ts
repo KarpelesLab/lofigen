@@ -1,17 +1,35 @@
 import type { Chord, ModeId, ProgFlavor } from './theory'
 
-export type KeysInst = 'rhodes' | 'wurli' | 'piano' | 'guitar' | 'vibes' | 'musicbox' | 'synthkeys'
-export type LeadInst = 'flute' | 'bell' | 'softsaw' | 'whistle' | 'vibes' | 'musicbox' | 'guitar' | 'none'
-export type BassInst = 'round' | 'upright' | '808' | 'synth'
+export type KeysInst =
+  | 'rhodes' | 'wurli' | 'piano' | 'guitar' | 'vibes' | 'musicbox' | 'synthkeys'
+  | 'distguitar' | 'organ' | 'clav' | 'stab' | 'pluck' | 'chip' | 'harp' | 'marimba'
+export type LeadInst =
+  | 'flute' | 'bell' | 'softsaw' | 'whistle' | 'vibes' | 'musicbox' | 'guitar' | 'none'
+  | 'distlead' | 'supersaw' | 'brass' | 'pluck' | 'melodica' | 'chiplead' | 'marimba' | 'kalimba' | 'sax'
+export type BassInst = 'round' | 'upright' | '808' | 'synth' | 'acid' | 'reese' | 'pick' | 'slap' | 'chipbass'
 export type PadInst = 'warm' | 'strings' | 'choir' | 'none'
-export type DrumFeel = 'boombap' | 'chillhop' | 'jazz' | 'bossa' | 'halftime' | 'ambient' | 'none'
-export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight'
-export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa'
-export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop'
-export type SectionType = 'intro' | 'A' | 'B' | 'break' | 'bridge' | 'outro'
+export type DrumFeel =
+  | 'boombap' | 'chillhop' | 'jazz' | 'bossa' | 'halftime' | 'ambient' | 'none'
+  | 'rock' | 'fourfloor' | 'house' | 'breakbeat' | 'funk' | 'disco' | 'onedrop' | 'outrun'
+export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909' | 'break' | 'chip'
+export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16'
+export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub'
+export type SectionType = 'intro' | 'A' | 'B' | 'break' | 'bridge' | 'build' | 'outro'
 export type Ending = 'ring' | 'fade' | 'tapestop'
 
-export type StyleId = 'chillhop' | 'jazz' | 'sleepy' | 'boombap' | 'bossa' | 'dusk' | 'rainy'
+export type StyleId =
+  | 'chillhop' | 'jazz' | 'sleepy' | 'boombap' | 'bossa' | 'dusk' | 'rainy'
+  | 'indie' | 'techno' | 'house' | 'dnb' | 'outrun' | 'funk' | 'dub' | 'chip'
+
+export type SongForm = 'song' | 'club'
+
+/** per-song sound design knobs, each 0..1 */
+export interface Timbre {
+  bright: number
+  decay: number
+  detune: number
+  character: number
+}
 
 export interface StyleDef {
   id: StyleId
@@ -33,6 +51,15 @@ export interface StyleDef {
   crushChance: number
   tapeStopChance: number
   hue: number
+  group: 'chill' | 'groove'
+  form?: SongForm
+  /** echo send on the chord instrument */
+  keysEcho?: number
+  /** chance of doubling the chords with a second instrument */
+  doubles?: [KeysInst, number][]
+  extras?: LeadInst[]
+  /** styles that make a good neighbour in a themed playlist */
+  neighbors: StyleId[]
 }
 
 export interface Layers {
@@ -58,6 +85,8 @@ export interface GenSettings {
   songLength: number
   /** 0..1 sidechain pumping */
   pump: number
+  /** 0 = stick to one theme, 1 = anything enabled can follow anything */
+  variety: number
   layers: Layers
 }
 
@@ -70,6 +99,8 @@ export interface FxSettings {
   space: number
   echo: number
   width: number
+  sweep: number
+  chorus: number
   vinyl: number
   rain: number
   fire: number
@@ -124,6 +155,14 @@ export interface SongPlan {
   ending: Ending
   /** semitones to modulate the final B section (0 = none) */
   liftLast: number
+  form: SongForm
+  keysEcho: number
+  /** chord doubling instrument */
+  keys2: KeysInst | null
+  extras: LeadInst[]
+  /** theme (anchor style) of the playlist block this song belongs to */
+  theme: StyleId
+  tone: { keys: Timbre; lead: Timbre; bass: Timbre; pad: Timbre; drums: Timbre }
 }
 
 export const DEFAULT_GEN: GenSettings = {
@@ -134,6 +173,7 @@ export const DEFAULT_GEN: GenSettings = {
   swing: 0.5,
   songLength: 150,
   pump: 0.35,
+  variety: 0.35,
   layers: { drums: true, bass: true, keys: true, lead: true, pad: true, extras: true },
 }
 
@@ -146,6 +186,8 @@ export const DEFAULT_FX: FxSettings = {
   space: 0.25,
   echo: 0.1,
   width: 0.6,
+  sweep: 0,
+  chorus: 0,
   vinyl: 0.35,
   rain: 0,
   fire: 0,

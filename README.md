@@ -1,41 +1,81 @@
 # lofigen
 
-An endless, procedurally generated lofi radio that runs entirely in the browser. **Live:** https://karpeleslab.github.io/lofigen/
+An endless, procedurally generated lofi and groove radio. It runs entirely in the browser, and the same engine also runs from the command line in Node.
+
+**Live:** https://karpeleslab.github.io/lofigen/
 
 - **Play forever:** songs are composed and synthesized on the fly and scheduled gaplessly.
-- **Download as WAV:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time. You also get a tracklist with timestamps.
-- **7 styles:** Chillhop, Jazz Café, Sleepy, Dusty Boom Bap, Bossa Lounge, Synth Dusk, Rainy Piano. Each has its own tempo range, modes, chord progressions, instruments, drum feels and comping patterns.
-- **Vibe controls:** energy, complexity, tempo, swing, sidechain pump, song length, and per-layer toggles.
-- **Live master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, stereo width, plus vinyl, rain, fireplace and ocean ambience.
-- **Seeds and share links:** the same seed and settings give the same music.
+- **Download as WAV:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time, and you get a tracklist with timestamps.
+- **15 styles in two groups:**
+  - **Chill:** Chillhop, Jazz Café, Sleepy, Dusty Boom Bap, Bossa Lounge, Synth Dusk, Rainy Piano.
+  - **Groove:** Bedroom Rock, Warehouse Techno, Deep House, Liquid DnB, Outrun, Funk Lab, Dub Station, 8-bit Arcade.
+  - The club styles (techno, house, DnB, outrun) use a DJ-friendly form: drum intros, breakdowns, builds with snare rolls and risers, then drops.
+- **Themed playlists:** a playlist follows a theme style and drifts to related styles every few songs. The *variety* setting goes from one theme to anything goes.
+- **Lots of timbres:** 30+ synthesized instruments, including Rhodes, Wurli, felt piano, nylon and fuzz guitar, organ, clavinet, acid 303, reese, slap bass, supersaw, sax, melodica, kalimba and chiptune pulses. Each song also randomizes the brightness, decay, detune and character of its instruments, and sometimes doubles the chords with a second instrument.
+- **Master FX:** muffle, tape wow/flutter, saturation, bit crusher, reverb, echo, chorus, auto-filter sweep, stereo width, plus rain, fireplace and ocean ambience. Vinyl crackle is chosen per playlist (none, or 10–20%) unless you set it yourself.
+- **Seeds:** the same seed and settings always produce the same music. Share links carry both.
 
-No samples and no server. Every sound is synthesized with the Web Audio API or generated in JS (drums, Karplus-Strong guitar, ambience beds, reverb IRs).
+No samples and no server. Every sound is synthesized with the Web Audio API or generated in JS (drum kits, Karplus-Strong guitar, ambience beds, reverb IRs).
 
-## Development
+## Quick start for LLMs / agents (render audio from the command line)
+
+Requires Node 20+. The CLI uses [`node-web-audio-api`](https://github.com/ircam-ismm/node-web-audio-api) (prebuilt native binaries for Linux, macOS and Windows on x64/arm64), so no browser is needed.
+
+```sh
+git clone https://github.com/KarpelesLab/lofigen.git
+cd lofigen
+npm install
+
+# render a 3-minute mix of the default chill styles
+npm run render -- --duration 3m --out mix.wav
+
+# a 1-hour techno + house set, fixed seed, a bit of rain
+npm run render -- -d 1h -s 42 --styles techno,house --fx rain=0.3 -o set.wav
+
+# just print the planned tracklist (no rendering)
+npm run render -- -d 30m -s 7 --styles all --plan
+
+npm run render -- --list-styles   # style ids
+npm run render -- --help          # all options
+```
+
+Options at a glance:
+
+- `--duration` accepts plain seconds or forms like `90s`, `10m`, `1h30m`.
+- `--styles` takes a comma list of style ids, or `all`.
+- `--variety`, `--energy` and `--complexity` take 0–1. `--tempo` takes -1..1.
+- `--fx` takes `key=value` pairs for any master effect, e.g. `muffle=0.3,wobble=0.5,vinyl=0.15`.
+- `--rate` is `44100` or `48000`.
+
+Output is 16-bit stereo WAV, streamed to disk chunk by chunk, so long mixes don't need much memory. Rendering runs about 10–15× faster than realtime in Node; the browser is roughly twice as fast.
+
+## Web app development
 
 ```sh
 npm install
 npm run dev      # dev server
-npm run build    # production build (deployed to GitHub Pages on push to master)
+npm run build    # production build (deployed to GitHub Pages on every push to master)
 ```
 
-Headless test helpers (need Chrome at `/usr/bin/google-chrome-stable`):
+Test and diagnostic helpers:
 
 ```sh
-node scripts/smoke.mjs 60 out.wav [seed] [styles]   # render a mix to WAV
-python3 scripts/analyze.py out.wav                  # levels / clicks summary
-node scripts/bench.mjs 6                            # render timing
-node scripts/stems.mjs [seed] [index]               # per-layer levels
-node scripts/ui.mjs <outdir>                        # drive the built UI and screenshot
+npx tsx scripts/stems.ts [styles] [seed]            # per-layer levels for each style (Node)
+python3 scripts/analyze.py out.wav                  # levels / clipping / click summary
+node scripts/smoke.mjs 60 out.wav [seed] [styles]   # render via headless Chrome (needs /usr/bin/google-chrome-stable)
+node scripts/bench.mjs 6                            # browser render timing
+node scripts/ui.mjs <outdir>                        # drive the built UI headlessly and screenshot it
 ```
 
 ## Layout
 
-- `src/engine/planner.ts`: picks style, key, tempo, instruments and structure, and fits songs to an exact duration.
-- `src/engine/composer.ts`: turns a plan into chords, bass lines, drum patterns, motif-based melodies and automation.
-- `src/engine/instruments.ts`: synth voices (FM Rhodes/Wurli, piano, vibes, flute, 808…).
+- `src/engine/styles.ts`: the 15 style definitions (tempo, modes, instruments, drum feels, neighbours for themed playlists).
+- `src/engine/planner.ts`: playlist themes, per-song choices (key, tempo, instruments, timbre, structure), exact-duration fitting, and per-playlist vinyl level.
+- `src/engine/composer.ts`: turns a plan into chords and comping, bass lines (walking, acid, funk, dub…), drum patterns, motif-based melodies, builds and automation.
+- `src/engine/instruments.ts`: synth voices.
 - `src/engine/samples.ts`: generated drum kits, plucks, ambience loops and IRs.
-- `src/engine/render.ts`: renders one song offline (notes are created just in time to keep rendering fast).
+- `src/engine/render.ts`: renders one song with an OfflineAudioContext.
 - `src/engine/fx.ts`: master chain, shared by live playback and export.
 - `src/engine/player.ts`: endless live player.
-- `src/engine/exporter.ts`: chunked WAV export.
+- `src/engine/exporter.ts`: chunked, streamable WAV export.
+- `cli/lofigen.ts`: Node command-line front end.

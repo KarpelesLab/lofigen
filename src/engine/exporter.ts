@@ -30,9 +30,24 @@ export async function exportMix(seed: number, gen: GenSettings, duration: number
 }
 
 export async function exportPlanned(songs: SongPlan[], starts: number[], duration: number, o: ExportOptions): Promise<Blob> {
+  const parts: BlobPart[] = []
+  await streamPlanned(songs, starts, duration, o, (b) => {
+    parts.push(b)
+  })
+  return new Blob(parts, { type: 'audio/wav' })
+}
+
+/** Render and hand out the WAV file piece by piece (header first). */
+export async function streamPlanned(
+  songs: SongPlan[],
+  starts: number[],
+  duration: number,
+  o: ExportOptions,
+  write: (b: ArrayBuffer | Int16Array<ArrayBuffer>) => void | Promise<void>,
+): Promise<void> {
   const sr = o.sampleRate
   const N = Math.round(duration * sr)
-  const parts: BlobPart[] = [wavHeader(N, sr)]
+  await write(wavHeader(N, sr))
   const cache = new Map<number, AudioBuffer>()
   const startS = starts.map((s) => Math.round(s * sr))
   const check = () => {
@@ -103,10 +118,9 @@ export async function exportPlanned(songs: SongPlan[], starts: number[], duratio
         oR[k - p0] *= gn
       }
     }
-    parts.push(toPcm16(oL, oR, c0 - p0, c1 - p0))
+    await write(toPcm16(oL, oR, c0 - p0, c1 - p0))
   }
   o.onProgress?.({ frac: 1, message: 'Done' })
-  return new Blob(parts, { type: 'audio/wav' })
 }
 
 export function fmt(sec: number): string {

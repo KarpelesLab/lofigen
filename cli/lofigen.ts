@@ -1,0 +1,117 @@
+#!/usr/bin/env -S npx tsx
+// Command-line renderer: runs the exact same engine as the web app, using
+// node-web-audio-api as the Web Audio implementation.
+//
+//   npx tsx cli/lofigen.ts --duration 10m --out mix.wav [--seed 42] [--styles techno,house] ...
+//   npx tsx cli/lofigen.ts --list-styles
+import { createWriteStream } from 'node:fs'
+import { parseArgs } from 'node:util'
+import * as wa from 'node-web-audio-api'
+
+// expose the Web Audio globals the engine expects
+Object.assign(globalThis, { OfflineAudioContext: wa.OfflineAudioContext, AudioBuffer: wa.AudioBuffer })
+
+const { planMix, playlistVinyl } = await import('../src/engine/planner')
+const { streamPlanned, fmt } = await import('../src/engine/exporter')
+const { STYLES } = await import('../src/engine/styles')
+const { NOTE_NAMES } = await import('../src/engine/theory')
+const { DEFAULT_FX, DEFAULT_GEN } = await import('../src/engine/types')
+type StyleId = (typeof STYLES)[number]['id']
+
+const HELP = `lofigen: procedural lofi / groove music generator
+
+Usage: npx tsx cli/lofigen.ts [options]
+
+  -d, --duration <t>   length: seconds, or 90s / 10m / 1h30m (default 3m)
+  -o, --out <file>     output WAV (default lofigen-<seed>.wav)
+  -s, --seed <n>       playlist seed (default random)
+      --styles <list>  comma list of style ids (default: the chill set). "all" for everything
+      --variety <0-1>  0 = one theme, 1 = any style can follow any (default 0.35)
+      --energy <0-1>   drum density (default 0.5)
+      --complexity <0-1>  harmony/melody complexity (default 0.55)
+      --tempo <-1..1>  tempo bias inside each style's range
+      --song-length <s>  average song length in seconds (default 150)
+      --fx k=v,...     master FX, e.g. muffle=0.3,wobble=0.5,rain=0.4,vinyl=0.15
+                       (keys: ${Object.keys(DEFAULT_FX).join(', ')})
+      --rate <hz>      44100 or 48000 (default 44100)
+      --list-styles    print available styles and exit
+      --plan           print the tracklist without rendering
+  -h, --help
+`
+
+const { values: a } = parseArgs({
+  options: {
+    duration: { type: 'string', short: 'd', default: '3m' },
+    out: { type: 'string', short: 'o' },
+    seed: { type: 'string', short: 's' },
+    styles: { type: 'string' },
+    variety: { type: 'string' },
+    energy: { type: 'string' },
+    complexity: { type: 'string' },
+    tempo: { type: 'string' },
+    'song-length': { type: 'string' },
+    fx: { type: 'string' },
+    rate: { type: 'string', default: '44100' },
+    'list-styles': { type: 'boolean' },
+    plan: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' },
+  },
+})
+
+if (a.help) {
+  console.log(HELP)
+  process.exit(0)
+}
+if (a['list-styles']) {
+  for (const s of STYLES) console.log(`${s.id.padEnd(10)} ${s.name.padEnd(18)} ${s.group.padEnd(7)} ${s.bpm[0]}-${s.bpm[1]} bpm  ${s.blurb}`)
+  process.exit(0)
+}
+
+function parseDuration(s: string): number {
+  if (/^\d+(\.\d+)?$/.test(s)) return +s
+  const m = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/)
+  if (!m || !s) throw new Error(`bad duration: ${s}`)
+  return (+(m[1] ?? 0)) * 3600 + (+(m[2] ?? 0)) * 60 + +(m[3] ?? 0)
+}
+
+const duration = parseDuration(a.duration!)
+if (duration < 20) throw new Error('duration must be at least 20 seconds')
+const seed = a.seed !== undefined ? +a.seed : Math.floor(Math.random() * 1e9)
+const gen = structuredClone(DEFAULT_GEN)
+if (a.styles) {
+  const ids = STYLES.map((s) => s.id)
+  gen.styles = a.styles === 'all' ? ids : (a.styles.split(',').map((x) => x.trim()) as StyleId[])
+  const bad = gen.styles.filter((x) => !ids.includes(x))
+  if (bad.length) throw new Error(`unknown styles: ${bad.join(', ')} (see --list-styles)`)
+}
+for (const k of ['variety', 'energy', 'complexity', 'tempo'] as const) if (a[k] !== undefined) gen[k] = +a[k]!
+if (a['song-length']) gen.songLength = +a['song-length']
+const fx = { ...DEFAULT_FX, vinyl: playlistVinyl(seed) }
+for (const kv of a.fx?.split(',') ?? []) {
+  const [k, v] = kv.split('=')
+  if (!(k in fx)) throw new Error(`unknown fx: ${k}`)
+  ;(fx as Record<string, number>)[k] = +v
+}
+
+const { songs, starts } = planMix(seed, gen, duration)
+console.log(`seed ${seed} · ${fmt(duration)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%`)
+songs.forEach((p, i) =>
+  console.log(`  ${fmt(starts[i]).padStart(7)}  ${p.title.padEnd(28)} ${p.styleName.padEnd(16)} ${NOTE_NAMES[p.key]} ${p.mode.padEnd(10)} ${p.bpm.toFixed(0)} bpm  ${p.keys}/${p.lead}/${p.bass}`),
+)
+if (a.plan) process.exit(0)
+
+const out = a.out ?? `lofigen-${seed}.wav`
+const file = createWriteStream(out)
+const t0 = Date.now()
+let lastMsg = ''
+await streamPlanned(songs, starts, duration, {
+  fx,
+  sampleRate: +a.rate!,
+  onProgress: (p) => {
+    if (p.message !== lastMsg && process.stderr.isTTY) process.stderr.write(`\r\x1b[K${Math.round(p.frac * 100)}% ${p.message}`)
+    lastMsg = p.message
+  },
+}, (b) => new Promise<void>((res) => (file.write(Buffer.from(b instanceof ArrayBuffer ? b : b.buffer)) ? res() : file.once('drain', res))))
+await new Promise((r) => file.end(r))
+if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+console.log(`wrote ${out} in ${((Date.now() - t0) / 1000).toFixed(1)}s`)

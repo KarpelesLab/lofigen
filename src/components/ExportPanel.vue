@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref } from 'vue'
 import { exportPlanned, fmt } from '../engine/exporter'
 import { planMix } from '../engine/planner'
 import { NOTE_NAMES } from '../engine/theory'
-import { randomSeed, state } from '../store'
+import { effectiveFx, randomSeed, state } from '../store'
 
 const props = defineProps<{ liveSeed: number }>()
 
@@ -62,7 +62,7 @@ async function render() {
   try {
     const { songs, starts } = mix.value
     const blob = await exportPlanned(songs, starts, duration.value, {
-      fx: structuredClone(toRaw(state.fx)),
+      fx: effectiveFx(seed.value),
       sampleRate: sampleRate.value,
       signal: abort.signal,
       onProgress: (p) => {
@@ -130,7 +130,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
 
     <div v-if="mix" class="tracks">
       <div class="label">
-        Tracklist · {{ mix.songs.length }} song{{ mix.songs.length > 1 ? 's' : '' }}
+        Tracklist · {{ mix.songs.length }} song{{ mix.songs.length > 1 ? 's' : '' }} · vinyl {{ effectiveFx(seed).vinyl ? Math.round(effectiveFx(seed).vinyl * 100) + '%' : 'off' }}
         <button class="btn small ghost copy" @click="copyTracklist">{{ copied ? 'copied ✓' : 'copy' }}</button>
       </div>
       <ol>

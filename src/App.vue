@@ -6,18 +6,20 @@ import Timeline from './components/Timeline.vue'
 import Visualizer from './components/Visualizer.vue'
 import { exportPlanned, fmt } from './engine/exporter'
 import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
-import { STYLES } from './engine/styles'
+import { STYLES, STYLE_MAP } from './engine/styles'
 import { NOTE_NAMES } from './engine/theory'
 import type { Layers, SongPlan, StyleId } from './engine/types'
-import { randomSeed, resetDefaults, shareLink, state } from './store'
+import { effectiveFx, randomSeed, resetDefaults, shareLink, state, surprise } from './store'
 
 const clone = <T,>(x: T): T => structuredClone(toRaw(x))
-const player = new LivePlayer(clone(state.gen), clone(state.fx), state.seed)
+const player = new LivePlayer(clone(state.gen), effectiveFx(state.seed), state.seed)
+const liveFx = () => player.setFx(effectiveFx(player.seed))
 
 const ui = reactive({
   state: 'stopped' as PlayerState,
   error: null as string | null,
   upNext: null as SongPlan | null,
+  seed: player.seed,
   history: [] as SongPlan[],
 })
 const np = shallowRef<NowPlaying | null>(null)
@@ -26,6 +28,7 @@ const analyser = shallowRef<AnalyserNode | null>(null)
 function refresh() {
   ui.state = player.state
   ui.error = player.error
+  ui.seed = player.seed
   np.value = player.nowPlaying()
   ui.upNext = player.upNext()
   ui.history = player.history.filter((p) => p !== ui.upNext).reverse()
@@ -51,11 +54,8 @@ async function toggle() {
   refresh()
 }
 
-watch(
-  () => state.fx,
-  (fx) => player.setFx(clone(fx)),
-  { deep: true },
-)
+watch(() => [state.fx, state.vinylAuto], liveFx, { deep: true })
+const autoVinyl = computed(() => effectiveFx(ui.seed).vinyl)
 let genTimer = 0
 const pendingGen = ref(false)
 watch(
@@ -80,6 +80,15 @@ function toggleStyle(id: StyleId) {
 function soloStyle(id: StyleId) {
   state.gen.styles = [id]
 }
+
+const GROUPS = [
+  { id: 'chill', name: 'Chill', styles: STYLES.filter((s) => s.group === 'chill') },
+  { id: 'groove', name: 'Groove', styles: STYLES.filter((s) => s.group === 'groove') },
+] as const
+function selectGroup(id: string) {
+  state.gen.styles = STYLES.filter((s) => id === 'all' || s.group === id).map((s) => s.id)
+}
+const varietyFmt = (v: number) => (v < 0.15 ? 'one theme' : v < 0.45 ? 'themed' : v < 0.8 ? 'eclectic' : 'anything goes')
 
 const LAYERS: [keyof Layers, string][] = [
   ['drums', 'Drums'],
@@ -106,9 +115,13 @@ const keyLabel = (p: SongPlan) => `${NOTE_NAMES[p.key]} ${p.mode}`
 const INST: Record<string, string> = {
   rhodes: 'Rhodes', wurli: 'Wurlitzer', piano: 'Felt piano', guitar: 'Nylon guitar', vibes: 'Vibraphone', musicbox: 'Music box',
   synthkeys: 'Poly synth', flute: 'Flute', bell: 'Bells', softsaw: 'Soft lead', whistle: 'Whistle', round: 'Round bass',
-  upright: 'Upright bass', '808': '808', synth: 'Synth bass',
+  upright: 'Upright bass', '808': '808', synth: 'Synth bass', distguitar: 'Fuzz guitar', organ: 'Organ', clav: 'Clavinet',
+  stab: 'Synth stabs', pluck: 'Pluck synth', chip: 'Square wave', harp: 'Harp', marimba: 'Marimba', distlead: 'Lead guitar',
+  supersaw: 'Supersaw', brass: 'Synth brass', melodica: 'Melodica', chiplead: 'Pulse lead', kalimba: 'Kalimba', sax: 'Sax',
+  acid: 'Acid 303', reese: 'Reese bass', pick: 'Picked bass', slap: 'Slap bass', chipbass: 'Triangle bass',
 }
-const instruments = (p: SongPlan) => [INST[p.keys], p.lead !== 'none' ? INST[p.lead] : null, INST[p.bass]].filter(Boolean).join(' · ')
+const instruments = (p: SongPlan) =>
+  [INST[p.keys] + (p.keys2 ? ` + ${INST[p.keys2].toLowerCase()}` : ''), p.lead !== 'none' ? INST[p.lead] : null, INST[p.bass]].filter(Boolean).join(' · ')
 
 // share
 const shared = ref(false)
@@ -120,6 +133,7 @@ async function share() {
 function newSeed() {
   state.seed = randomSeed()
   player.reseed(state.seed)
+  liveFx()
   refresh()
 }
 
@@ -130,7 +144,7 @@ async function downloadSong(p: SongPlan) {
   songDl[p.index] = 0
   try {
     const blob = await exportPlanned([p], [0], p.musicLen + p.tail, {
-      fx: clone(state.fx),
+      fx: effectiveFx(player.seed),
       sampleRate: 44100,
       onProgress: (pr) => (songDl[p.index] = pr.frac),
     })
@@ -193,6 +207,7 @@ onBeforeUnmount(() => {
           <h1 class="title">{{ plan.title }}</h1>
           <div class="chips">
             <span class="chip accent">{{ plan.styleName }}</span>
+            <span v-if="plan.theme !== plan.style" class="chip" title="Playlist theme">theme · {{ STYLE_MAP[plan.theme].name }}</span>
             <span class="chip">{{ keyLabel(plan) }}</span>
             <span class="chip mono">{{ plan.bpm.toFixed(0) }} bpm</span>
             <span class="chip">{{ instruments(plan) }}</span>
@@ -231,23 +246,33 @@ onBeforeUnmount(() => {
       <section class="panel">
         <h2>Vibe</h2>
         <p class="hint">Shapes the songs being composed. Changes apply from the next song.</p>
-        <div class="label">Styles <span class="dim">· click to toggle, double-click to solo</span></div>
-        <div class="styles">
-          <button
-            v-for="s in STYLES"
-            :key="s.id"
-            class="style"
-            :class="{ on: state.gen.styles.includes(s.id) }"
-            :style="{ '--h': s.hue }"
-            :title="s.blurb"
-            @click="toggleStyle(s.id)"
-            @dblclick="soloStyle(s.id)"
-          >
-            <span class="dot"></span>
-            <span class="nm">{{ s.name }}</span>
-            <span class="bl">{{ s.blurb }}</span>
-          </button>
+        <div class="vibe-actions">
+          <button class="btn small" @click="surprise(STYLES)">🎲 surprise me</button>
+          <button class="btn small ghost" @click="selectGroup('chill')">all chill</button>
+          <button class="btn small ghost" @click="selectGroup('groove')">all groove</button>
+          <button class="btn small ghost" @click="selectGroup('all')">everything</button>
         </div>
+        <template v-for="grp in GROUPS" :key="grp.id">
+          <div class="label">{{ grp.name }} <span v-if="grp.id === 'chill'" class="dim">· click to toggle, double-click to solo</span></div>
+          <div class="styles">
+            <button
+              v-for="s in grp.styles"
+              :key="s.id"
+              class="style"
+              :class="{ on: state.gen.styles.includes(s.id) }"
+              :style="{ '--h': s.hue }"
+              :title="s.blurb"
+              @click="toggleStyle(s.id)"
+              @dblclick="soloStyle(s.id)"
+            >
+              <span class="dot"></span>
+              <span class="nm">{{ s.name }}</span>
+              <span class="bl">{{ s.blurb }}</span>
+            </button>
+          </div>
+        </template>
+        <div class="spacer"></div>
+        <Slider v-model="state.gen.variety" label="Playlist variety" :format="varietyFmt" hint="Low: songs stay close to one theme. High: any enabled style can follow any other." />
         <div class="label">Feel</div>
         <Slider v-model="state.gen.energy" label="Energy" :format="pct" hint="Drum density, ghost notes, hats" />
         <Slider v-model="state.gen.complexity" label="Complexity" :format="pct" hint="Chord extensions, melody density, fills" />
@@ -273,8 +298,23 @@ onBeforeUnmount(() => {
         <Slider v-model="state.fx.space" label="Reverb" :format="pct" />
         <Slider v-model="state.fx.echo" label="Echo" :format="pct" />
         <Slider v-model="state.fx.width" label="Stereo width" :format="(v) => (v < 0.02 ? 'mono' : pct(v * 2))" />
+        <Slider v-model="state.fx.chorus" label="Chorus" :format="(v) => (v < 0.01 ? 'off' : pct(v))" />
+        <Slider v-model="state.fx.sweep" label="Auto-filter sweep" :format="(v) => (v < 0.01 ? 'off' : pct(v))" />
         <div class="label">Ambience</div>
-        <Slider v-for="[k, l] in AMB" :key="k" v-model="state.fx[k]" :label="l" :format="pct" />
+        <div class="vinyl">
+          <Slider
+            v-if="!state.vinylAuto"
+            v-model="state.fx.vinyl"
+            label="Vinyl crackle"
+            :format="(v) => (v < 0.01 ? 'off' : pct(v))"
+          />
+          <div v-else class="vinyl-auto">
+            <span>Vinyl crackle</span>
+            <span class="mono dimv">{{ autoVinyl ? pct(autoVinyl) : 'off' }} · picked by this playlist</span>
+          </div>
+          <label class="tog"><input v-model="state.vinylAuto" type="checkbox" /> auto</label>
+        </div>
+        <Slider v-for="[k, l] in AMB.slice(1)" :key="k" v-model="state.fx[k]" :label="l" :format="(v) => (v < 0.01 ? 'off' : pct(v))" />
         <div class="label">Output</div>
         <Slider v-model="state.fx.volume" label="Volume" :format="pct" />
         <button class="btn small ghost reset" @click="resetDefaults">reset all to defaults</button>
@@ -506,6 +546,43 @@ main {
   opacity: 1;
   border-color: hsl(var(--h) 70% 60% / 0.7);
   background: hsl(var(--h) 60% 50% / 0.08);
+}
+.spacer {
+  height: 0.9rem;
+}
+.vibe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.2rem;
+}
+.vinyl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.6rem;
+  align-items: start;
+}
+.vinyl-auto {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.88rem;
+  margin: 0.15rem 0 0.9rem;
+}
+.dimv {
+  color: var(--mute);
+  font-size: 0.8rem;
+}
+.tog {
+  font-size: 0.78rem;
+  color: var(--mute);
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  margin-top: 0.15rem;
+  cursor: pointer;
+}
+.tog input {
+  accent-color: var(--accent);
 }
 .layers {
   display: flex;

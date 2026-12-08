@@ -12,14 +12,24 @@ export interface NoteEv {
   pan?: number
   /** 808 glide target */
   slide?: number
+  /** glide into this note from the previous one (acid) */
+  glide?: boolean
+  /** filter cutoff 0..1 (acid) */
+  cut?: number
+  /** accent (acid) */
+  acc?: boolean
 }
 
-export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'shaker' | 'ride' | 'brush' | 'perc'
+export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'shaker' | 'ride' | 'brush' | 'perc' | 'crash' | 'clap' | 'tom' | 'riser'
 
 export interface DrumEv {
   t: number
   kind: DrumKind
   v: number
+  /** playback rate (toms) */
+  rate?: number
+  /** duration in seconds (riser) */
+  d?: number
 }
 
 export interface AutoPoint {
@@ -30,6 +40,7 @@ export interface AutoPoint {
 
 export interface Score {
   keys: NoteEv[]
+  keys2: NoteEv[]
   lead: NoteEv[]
   bass: NoteEv[]
   pad: NoteEv[]
@@ -69,9 +80,9 @@ export function compose(plan: SongPlan): Score {
     misc: rng.fork('misc'),
   }
   const { beat, bar, swing, layers } = plan
-  const swingUnit = plan.drums === 'jazz' ? 1 : 0.5 // beats per swing pair
+  const swingUnit = plan.drums === 'jazz' || plan.drums === 'onedrop' ? 1 : 0.5 // beats per swing pair
   const sc: Score = {
-    keys: [], lead: [], bass: [], pad: [], extra: [], extraInst: 'none', drums: [], kicks: [], filter: [], gain: [], tapeStopAt: null,
+    keys: [], keys2: [], lead: [], bass: [], pad: [], extra: [], extraInst: 'none', drums: [], kicks: [], filter: [], gain: [], tapeStopAt: null,
   }
 
   /** position in beats (straight) -> seconds offset with swing */
@@ -88,7 +99,7 @@ export function compose(plan: SongPlan): Score {
   const bars: BarCtx[] = []
   const lastB = [...plan.sections].reverse().find((s) => s.type === 'B')
   let prevVoicing: number[] | null = null
-  const voiceRange = plan.keys === 'guitar' ? [52, 72, 62] : plan.keys === 'musicbox' ? [64, 86, 74] : [55, 77, 64]
+  const voiceRange = plan.keys === 'guitar' || plan.keys === 'clav' ? [52, 72, 62] : plan.keys === 'musicbox' || plan.keys === 'chip' ? [64, 86, 74] : plan.keys === 'stab' ? [55, 72, 62] : [55, 77, 64]
   for (const sec of plan.sections) {
     const prog: Chord[] = sec.type === 'B' ? plan.progB : sec.type === 'bridge' ? plan.progBridge : plan.progA
     const key = (plan.key + (sec === lastB ? plan.liftLast : 0)) % 12
@@ -108,6 +119,7 @@ export function compose(plan: SongPlan): Score {
   }
   for (let i = 0; i < bars.length; i++) bars[i].nextRoot = bars[i + 1]?.root ?? bars[i].root
 
+  const club = plan.form === 'club'
   const chordChangesAt = (b: BarCtx) => !bars[b.bi - 1] || bars[b.bi - 1].root !== b.root || bars[b.bi - 1].q !== b.q
 
   // ------------------------------------------------------------ keys
@@ -143,6 +155,28 @@ export function compose(plan: SongPlan): Score {
       })
     }
     const pushed = new Set<number>()
+    const chug = Array.from({ length: 8 }, (_, i) => i === 0 || rk.chance(0.8))
+    const openHits: [number, number][] = rk.pick([
+      [[0, 1.5], [1.5, 1], [2.5, 1.5]],
+      [[0, 2], [2, 0.5], [2.5, 1.5]],
+      [[0, 0.75], [0.75, 0.75], [1.5, 2.5]],
+      [[0, 4]],
+    ])
+    const mkStab = (n: number) => {
+      const cand = [0, 3, 6, 7, 10, 11, 14, 2, 8, 12]
+      const set = new Set<number>([rk.pick([0, 3, 6])])
+      while (set.size < n) set.add(rk.pick(cand))
+      return [...set].sort((a, b) => a - b)
+    }
+    const stab16A = mkStab(rk.int(2, 5))
+    const stab16B = rk.chance(0.5) ? [...new Set([...stab16A, ...mkStab(2)])].sort((a, b) => a - b) : stab16A
+    const scratch = Array.from({ length: 16 }, (_, i) => (i % 4 === 0 && rk.chance(0.4)) || rk.chance(0.18))
+    const arp16 = rk.pick([
+      [0, 1, 2, 3, 4, 3, 2, 1],
+      [0, 2, 4, 2, 1, 3, 5, 3],
+      [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 2, 3, 4, 5, 4, 3],
+      [0, 0, 4, 2, 0, 0, 3, 1],
+    ])
     for (const b of bars) {
       const type = b.sec.type
       const fade = type === 'intro' ? 0.65 + (0.35 * b.k) / b.sec.bars : type === 'outro' ? 1 - (0.5 * b.k) / b.sec.bars : 1
@@ -153,8 +187,12 @@ export function compose(plan: SongPlan): Score {
         sc.keys.push({ t: b.t0, m: lowRoot(b), d: bar + plan.tail * 0.8, v: vel * 0.6, pan: 0 })
         continue
       }
+      if (club && type === 'intro' && b.k < b.sec.bars - Math.min(2, b.sec.bars / 2)) continue
+      if (club && type === 'outro' && b.k >= b.sec.bars / 2 && !b.final) continue
       let comp = plan.comp
-      if (type === 'intro' || type === 'break' || type === 'outro') comp = comp === 'arp' || comp === 'bossa' ? comp : 'sustain'
+      if (type === 'intro' || type === 'break' || type === 'outro' || type === 'build')
+        comp = comp === 'arp' || comp === 'bossa' || comp === 'arp16' || (comp === 'offbeat' && !club) ? comp : 'sustain'
+      if (comp === 'arp16' && type === 'break') comp = 'sustain'
       const strumSpread = plan.keys === 'guitar' ? 0.022 : 0.011
       switch (comp) {
         case 'stabs':
@@ -212,15 +250,70 @@ export function compose(plan: SongPlan): Score {
           }
           break
         }
+        case 'power': {
+          // double-tracked power chords: chugs in verses, open hits in hooks
+          const r0 = 40 + ((b.root - 4 + 12) % 12)
+          const pc = [r0, r0 + 7, r0 + 12]
+          const hit = (off: number, d: number, v: number) => {
+            for (const [pan, dt] of [[-1, 0], [1, 0.009]] as const)
+              pc.forEach((m) => sc.keys.push({ t: b.t0 + sw(off) + dt + rk.normal(0, 0.003), m, d: d * beat, v: v * rk.range(0.9, 1), pan }))
+          }
+          if (type === 'B' || type === 'bridge') {
+            for (const [off, d] of openHits) hit(off, d, vel * 1.1)
+          } else {
+            for (let i = 0; i < 8; i++) if (chug[i]) hit(i * 0.5, i % 2 ? 0.35 : 0.42, vel * (i % 2 ? 0.75 : 1))
+          }
+          break
+        }
+        case 'offbeat':
+          for (const off of [0.5, 1.5, 2.5, 3.5]) addChord(b, b.t0 + sw(off), 0.32 * beat, vel * (off === 3.5 && rk.chance(0.3) ? 0.6 : 0.95), 0.006)
+          if (plan.keys === 'organ' && rk.chance(0.5)) for (const off of [0.75, 2.75]) addChord(b, b.t0 + sw(off), 0.2 * beat, vel * 0.45, 0.004)
+          break
+        case 'stab16': {
+          const pat = type === 'B' ? stab16B : stab16A
+          for (const st of pat) addChord(b, b.t0 + sw(st / 4), 0.28 * beat, vel * (st % 4 === 0 ? 1 : 0.85), 0.003)
+          break
+        }
+        case 'scratch': {
+          const top = b.voicing.slice(-3)
+          for (let st = 0; st < 16; st++) {
+            const accent = scratch[st]
+            if (!accent && rk.chance(0.25)) continue
+            addChord(b, b.t0 + sw(st / 4), (accent ? 0.22 : 0.08) * beat, vel * (accent ? 0.95 : 0.4), 0.004, accent ? b.voicing : top)
+          }
+          break
+        }
+        case 'arp16': {
+          const notes = [...b.voicing, b.voicing[0] + 12, b.voicing[1] + 12]
+          for (let i = 0; i < 16; i++) {
+            const idx = arp16[i % arp16.length] % notes.length
+            sc.keys.push({ t: b.t0 + sw(i / 4), m: notes[idx], d: 0.3 * beat, v: vel * (i % 4 === 0 ? 0.95 : 0.7) * rk.range(0.9, 1), pan: i % 2 ? 0.35 : -0.35 })
+          }
+          break
+        }
       }
     }
+  }
+
+  // ------------------------------------------------------------ doubling instrument
+  if (layers.keys && plan.keys2) {
+    const bright = ['vibes', 'musicbox', 'pluck', 'marimba', 'harp', 'chip'].includes(plan.keys2)
+    if (bright) {
+      const tops = new Map<number, NoteEv>()
+      for (const e of sc.keys) {
+        const k = Math.round(e.t * 20)
+        const cur = tops.get(k)
+        if (!cur || e.m > cur.m) tops.set(k, e)
+      }
+      for (const e of tops.values()) sc.keys2.push({ ...e, m: e.m + (e.m < 74 ? 12 : 0), v: e.v * 0.6, pan: 0.3 })
+    } else for (const e of sc.keys) if (e.m >= 48) sc.keys2.push({ ...e, v: e.v * 0.55, pan: -(e.pan ?? 0) })
   }
 
   // ------------------------------------------------------------ pad
   if (layers.pad && plan.pad !== 'none') {
     for (const b of bars) {
       const t = b.sec.type
-      const on = t === 'B' || t === 'break' || t === 'bridge' || t === 'outro' || (t === 'intro' && plan.style === 'sleepy') || (plan.style === 'sleepy' && t === 'A')
+      const on = t === 'B' || t === 'break' || t === 'bridge' || t === 'build' || t === 'outro' || (t === 'intro' && plan.style === 'sleepy') || (plan.style === 'sleepy' && t === 'A')
       if (!on) continue
       if (!(chordChangesAt(b) || b.k === 0)) continue
       let len = 1
@@ -245,12 +338,28 @@ export function compose(plan: SongPlan): Score {
       [[0, 1.25, 1, 0], [1.5, 0.4, 0.6, 0], [2.75, 1, 0.85, 0]],
       [[0, 0.5, 1, 0], [1.75, 0.5, 0.75, 0], [2.5, 1.25, 0.9, 7]],
     ]
+    const funkPat: [number, number, number, number][] = rb.pick([
+      [[0, 0.4, 1, 0], [0.75, 0.2, 0.6, 12], [1.5, 0.25, 0.8, 0], [2, 0.15, 0.35, 0], [2.5, 0.4, 0.9, 10], [3.25, 0.2, 0.7, 12], [3.5, 0.4, 0.8, 7]],
+      [[0, 0.3, 1, 0], [0.5, 0.2, 0.5, 0], [0.75, 0.25, 0.8, 12], [1.75, 0.25, 0.7, 0], [2.5, 0.25, 0.9, 7], [3, 0.2, 0.6, 10], [3.75, 0.2, 0.8, 12]],
+      [[0, 0.6, 1, 0], [1, 0.2, 0.7, 12], [1.25, 0.2, 0.4, 0], [2.25, 0.4, 0.9, 0], [3, 0.25, 0.7, 7], [3.5, 0.25, 0.8, 10]],
+    ])
+    const dubPat: [number, number, number][] = rb.pick([
+      [[0.5, 1, 0], [1.5, 0.5, 0], [2, 1, 7], [3, 0.5, 3], [3.5, 0.5, 0]],
+      [[0, 1.25, 0], [1.5, 0.5, 7], [2, 0.75, 12], [3, 0.5, 10], [3.5, 0.5, 7]],
+      [[0.5, 0.5, 0], [1, 1, 0], [2.5, 0.5, 3], [3, 1, 7]],
+    ])
+    const acid = Array.from({ length: 16 }, (_, i) => ({
+      on: i === 0 || rb.chance(0.62),
+      iv: i === 0 ? 0 : rb.weighted([[0, 6], [12, 3], [7, 1.5], [3, 1], [10, 1], [5, 0.5]] as const),
+      acc: rb.chance(0.28),
+      slide: rb.chance(0.2),
+    }))
     const rp = rb.pick(rootPats)
     const sp = rb.pick(syncPats)
     const scale = MODE_SCALES[plan.mode]
     for (const b of bars) {
       const t = b.sec.type
-      if (t === 'intro' && !(b.last && b.sec.bars > 1 && rb.chance(0.5))) continue
+      if (t === 'intro' && !(b.last && b.sec.bars > 1 && rb.chance(club ? 0 : 0.5))) continue
       const bm = bassMidi(b.root)
       const fade = t === 'outro' ? 1 - (0.4 * b.k) / b.sec.bars : 1
       if (b.final) {
@@ -258,8 +367,51 @@ export function compose(plan: SongPlan): Score {
         continue
       }
       let line = plan.bassline
-      if (t === 'break' || t === 'outro' || (t === 'intro')) line = 'long'
+      const keepGroove = club && t === 'outro' && b.k < b.sec.bars / 2
+      if ((t === 'break' || t === 'outro' || t === 'intro') && !keepGroove) line = line === 'acid' && t !== 'break' ? 'acid' : line === 'reese' ? 'reese' : 'long'
+      if (t === 'build') line = plan.bassline === 'acid' ? 'acid' : 'eighths'
       switch (line) {
+        case 'eighths':
+          for (let i = 0; i < 8; i++) {
+            const last = i === 7 && rb.chance(0.4)
+            const m = last ? bm + rb.pick([7, 12, -2, 5]) : bm
+            const v = (t === 'build' ? 0.5 + (0.5 * (b.k * 8 + i)) / (b.sec.bars * 8) : i % 2 ? 0.75 : 0.95) * fade
+            sc.bass.push({ t: b.t0 + sw(i * 0.5), m, d: 0.42 * beat, v })
+          }
+          break
+        case 'octave':
+          for (let i = 0; i < 8; i++) sc.bass.push({ t: b.t0 + sw(i * 0.5), m: bm + (i % 2 ? 12 : 0), d: 0.4 * beat, v: (i % 2 ? 0.75 : 0.95) * fade })
+          break
+        case 'offbeat':
+          for (const o of [0.5, 1.5, 2.5, 3.5]) sc.bass.push({ t: b.t0 + sw(o), m: bm + (o === 3.5 && rb.chance(0.3) ? 12 : 0), d: 0.42 * beat, v: 0.9 * fade })
+          if (rb.chance(0.3)) sc.bass.push({ t: b.t0 + sw(3.75), m: bm + 7, d: 0.2 * beat, v: 0.6 * fade })
+          break
+        case 'acid': {
+          const base = { intro: 0.12, A: 0.3, B: 0.55, break: 0.1, bridge: 0.4, build: 0.2 + (0.7 * b.k) / b.sec.bars, outro: 0.25 }[t]
+          const cut = Math.max(0.03, Math.min(1, base + 0.22 * Math.sin((2 * Math.PI * b.bi) / 16) + rb.normal(0, 0.03)))
+          for (let st = 0; st < 16; st++) {
+            const a = acid[st]
+            if (!a.on) continue
+            sc.bass.push({ t: b.t0 + sw(st / 4), m: bm + a.iv, d: (a.slide ? 0.3 : 0.14) * beat, v: (a.acc ? 1 : 0.7) * fade, acc: a.acc, glide: acid[(st + 15) % 16].slide && acid[(st + 15) % 16].on, cut })
+          }
+          break
+        }
+        case 'reese': {
+          if (chordChangesAt(b) || b.k % 2 === 0) sc.bass.push({ t: b.t0, m: bm, d: (rb.chance(0.5) ? 2.5 : 3.9) * beat, v: 0.9 * fade })
+          if (rb.chance(0.5)) sc.bass.push({ t: b.t0 + sw(2.75), m: bm + rb.pick([0, 0, 12, 7]), d: 1.2 * beat, v: 0.75 * fade })
+          break
+        }
+        case 'funk':
+          for (const [o, d, v, iv] of funkPat) {
+            const ivv = iv === 10 && !chordPcs(b.root, b.q).includes((b.root + 10) % 12) ? 7 : iv
+            sc.bass.push({ t: b.t0 + sw(o), m: bm + ivv, d: d * beat, v: v * fade * rb.range(0.9, 1) })
+          }
+          break
+        case 'dub': {
+          const third = chordPcs(b.root, b.q).includes((b.root + 3) % 12) ? 3 : 4
+          for (const [o, d, iv] of dubPat) sc.bass.push({ t: b.t0 + sw(o), m: bm + (iv === 3 ? third : iv), d: d * beat, v: 0.95 * fade })
+          break
+        }
         case 'root':
           for (const [o, d, v] of rp) sc.bass.push({ t: b.t0 + sw(o), m: bm, d: d * beat, v: v * fade })
           break
@@ -312,6 +464,9 @@ export function compose(plan: SongPlan): Score {
       bossa: [[0, 6, 8, 14]],
       jazz: [[0], [0, 10]],
       ambient: [[0], [0, 10], [0, 8]],
+      rock: [[0, 8, 10], [0, 6, 8], [0, 7, 8, 14], [0, 8, 11], [0, 3, 8, 10]],
+      outrun: [[0, 8], [0, 8, 10], [0, 6, 8]],
+      funk: [[0, 7, 10], [0, 3, 10], [0, 6, 10, 13], [0, 7, 9, 14]],
     }
     const kicksA = rd.pick(kickSets[plan.drums] ?? kickSets.chillhop)
     const kicksB = rd.chance(0.5) ? kicksA : rd.pick(kickSets[plan.drums] ?? kickSets.chillhop)
@@ -321,23 +476,46 @@ export function compose(plan: SongPlan): Score {
       sc.drums.push({ t: Math.max(0, t + rd.normal(0, 0.003)), kind, v: Math.min(1, v) })
       if (kind === 'kick') sc.kicks.push(t)
     }
+    const rimPat = [rd.pick([3, 6, 7]), rd.pick([10, 11, 13]), ...(rd.chance(0.5) ? [rd.pick([14, 15])] : [])]
+    const CRASHY = ['rock', 'fourfloor', 'house', 'breakbeat', 'outrun', 'disco', 'funk']
+    const four = ['fourfloor', 'house', 'disco']
     for (const b of bars) {
       const t = b.sec.type
+      const prev = bars[b.bi - 1]
+      // crash on section downbeats (after builds always)
+      if (prev && prev.sec !== b.sec && t !== 'break' && t !== 'outro' && (CRASHY.includes(plan.drums) || prev.sec.type === 'build') && (t === 'B' || prev.sec.type === 'build' || prev.sec.type === 'intro' || rd.chance(0.4)))
+        put(b.t0, 'crash', 0.9)
+      if (t === 'build') {
+        if (b.k === 0) sc.drums.push({ t: b.t0, kind: 'riser', v: 0.8, d: b.sec.bars * bar })
+        const n = b.sec.bars
+        const prog = b.k / n
+        const step = prog < 0.5 ? 2 : b.k === n - 1 ? 0.5 : 1
+        for (let s = 0; s < 16; s += step) {
+          const g = (b.k * 16 + s) / (n * 16)
+          put(b.t0 + sw(s / 4), plan.drums === 'fourfloor' || plan.drums === 'house' ? 'clap' : 'snare', 0.25 + 0.7 * g)
+        }
+        if (four.includes(plan.drums) && prog < 0.5) for (const s of [0, 4, 8, 12]) put(b.t0 + sw(s / 4), 'kick', 0.9)
+        continue
+      }
       let playing = t === 'A' || t === 'B' || t === 'bridge'
-      if (t === 'outro') playing = b.k < Math.floor(b.sec.bars / 2)
-      if (t === 'intro' && b.last && b.sec.bars > 1 && en > 0.4 && rd.chance(0.6)) {
+      if (t === 'outro') playing = club ? b.k < b.sec.bars - 1 : b.k < Math.floor(b.sec.bars / 2)
+      if (club && t === 'intro') playing = true
+      if (!club && t === 'intro' && b.last && b.sec.bars > 1 && en > 0.4 && rd.chance(0.6)) {
         // pickup: hats only on the last intro bar
         for (let s = 8; s < 16; s += 2) put(b.t0 + sw(s / 4), 'hat', 0.35 + 0.1 * (s / 16))
         continue
       }
       if (t === 'break') {
-        if (plan.drums !== 'ambient' && rd.chance(0.35)) for (let s = 0; s < 16; s += 4) put(b.t0 + sw(s / 4), 'hat', 0.35)
+        if (plan.drums !== 'ambient' && rd.chance(club ? 0.15 : 0.35)) for (let s = 0; s < 16; s += 4) put(b.t0 + sw(s / 4), 'hat', 0.35)
         continue
       }
       if (!playing || b.final) continue
       const dense = t === 'B'
-      const half = t === 'bridge' && plan.drums !== 'jazz' && plan.drums !== 'bossa'
-      const fillBar = b.last && !bars[b.bi + 1]?.final && rd.chance(0.35 + 0.4 * plan.complexity)
+      // club intros/outros: stripped back (no snare/clap in the first half of the intro)
+      const sparse = club && (t === 'intro' || t === 'outro')
+      const bare = club && ((t === 'intro' && b.k < b.sec.bars / 2) || (t === 'outro' && b.k >= b.sec.bars / 2))
+      const half = t === 'bridge' && !['jazz', 'bossa', 'onedrop'].includes(plan.drums)
+      const fillBar = b.last && !bars[b.bi + 1]?.final && bars[b.bi + 1]?.sec.type !== 'build' && rd.chance(0.35 + 0.4 * plan.complexity)
       const dropout = b.last && !fillBar && rd.chance(0.25)
       const kicks = dense ? kicksB : kicksA
       const feel = half ? 'halftime' : plan.drums
@@ -389,8 +567,70 @@ export function compose(plan: SongPlan): Score {
           if (rd.chance(0.5)) put(b.t0 + sw(3), 'rim', 0.4)
           break
         }
+        case 'rock':
+        case 'outrun': {
+          const ks = feel === 'outrun' && dense ? [0, 4, 8, 12] : kicks
+          for (const s of ks) if (!(dropout && s >= 8)) put(b.t0 + sw(s / 4), 'kick', rd.range(0.85, 1))
+          if (!bare) for (const s of [4, 12]) if (!(dropout && s >= 8) && !(fillBar && s === 12)) put(b.t0 + sw(s / 4), 'snare', rd.range(0.9, 1))
+          if (feel === 'rock') for (const s of [7, 15]) if (rd.chance(ghostP * 0.6)) put(b.t0 + sw(s / 4), 'snare', 0.25)
+          const step = feel === 'outrun' && (dense || en > 0.6) ? 1 : 2
+          for (let s = 0; s < 16; s += step) {
+            if (dropout && s >= 8) continue
+            const washy = feel === 'rock' && dense
+            put(b.t0 + sw(s / 4), washy ? 'ohat' : 'hat', (washy ? 0.45 : 0.75) * (s % 4 === 0 ? 1 : 0.65) * rd.range(0.85, 1))
+          }
+          break
+        }
+        case 'fourfloor':
+        case 'house':
+        case 'disco': {
+          for (const s of [0, 4, 8, 12]) if (!(dropout && s >= 8)) put(b.t0 + sw(s / 4), 'kick', s === 0 ? 1 : 0.92)
+          if (!bare) for (const s of [4, 12]) if (!(dropout && s >= 8)) put(b.t0 + sw(s / 4), feel === 'disco' ? 'snare' : 'clap', 0.85)
+          for (const s of [2, 6, 10, 14]) put(b.t0 + sw(s / 4), 'ohat', (feel === 'fourfloor' ? 0.55 : 0.7) * rd.range(0.85, 1))
+          if (!sparse && (dense || feel !== 'fourfloor')) for (let s = 0; s < 16; s++) if (s % 2 === 1 || feel === 'disco') put(b.t0 + sw(s / 4), feel === 'house' ? 'shaker' : 'hat', (s % 4 === 2 ? 0.2 : 0.45) * rd.range(0.7, 1))
+          if (feel !== 'disco' && !bare) for (const s of rimPat) put(b.t0 + sw(s / 4), feel === 'house' ? 'rim' : 'perc', 0.5)
+          if (feel === 'fourfloor' && dense && en > 0.45) for (let s = 0; s < 16; s += 2) put(b.t0 + sw(s / 4), 'ride', 0.35)
+          break
+        }
+        case 'breakbeat': {
+          const odd = b.bi % 2 === 1
+          const ks = bare ? [0] : odd ? [0, 2, 10, 11] : [0, 10]
+          for (const s of ks) if (!(dropout && s >= 8)) put(b.t0 + sw(s / 4), 'kick', rd.range(0.85, 1))
+          if (!sparse) {
+            for (const s of [4, 12]) if (!(dropout && s >= 8) && !(fillBar && s === 12)) put(b.t0 + sw(s / 4), 'snare', rd.range(0.9, 1))
+            for (const s of odd ? [6, 9, 15] : [7, 9, 14]) if (rd.chance(0.5 + 0.3 * en)) put(b.t0 + sw(s / 4), 'snare', rd.range(0.22, 0.4))
+          }
+          for (let s = 0; s < 16; s += 2) put(b.t0 + sw(s / 4), dense ? 'ride' : 'hat', (s % 4 === 0 ? 0.7 : 0.5) * rd.range(0.85, 1))
+          if (dense) for (let s = 1; s < 16; s += 2) put(b.t0 + sw(s / 4), 'shaker', 0.4)
+          break
+        }
+        case 'funk': {
+          for (const s of kicks) if (!(dropout && s >= 8)) put(b.t0 + sw(s / 4), 'kick', rd.range(0.85, 1))
+          for (const s of [4, 12]) if (!(dropout && s >= 8) && !(fillBar && s === 12)) put(b.t0 + sw(s / 4), 'snare', rd.range(0.9, 1))
+          for (const s of [2, 6, 7, 9, 11, 14, 15]) if (rd.chance(0.25 + 0.3 * en)) put(b.t0 + sw(s / 4), 'snare', rd.range(0.15, 0.3))
+          for (let s = 0; s < 16; s++) {
+            const open = s === 14 && rd.chance(0.4)
+            put(b.t0 + sw(s / 4), open ? 'ohat' : 'hat', (s % 4 === 0 ? 0.8 : s % 2 === 0 ? 0.55 : 0.35) * rd.range(0.85, 1))
+          }
+          break
+        }
+        case 'onedrop': {
+          const steppers = dense && rd.chance(0.5)
+          for (const s of steppers ? [0, 4, 8, 12] : [8]) put(b.t0 + sw(s / 4), 'kick', 0.9)
+          put(b.t0 + sw(2), rd.chance(0.5) ? 'rim' : 'snare', 0.85)
+          for (let s = 0; s < 16; s += 2) put(b.t0 + sw(s / 4), 'hat', (s % 4 === 2 ? 0.7 : 0.45) * rd.range(0.85, 1))
+          if (rd.chance(0.3)) put(b.t0 + sw(3.5), 'rim', 0.5)
+          break
+        }
       }
-      if (fillBar && (feel === 'chillhop' || feel === 'boombap' || feel === 'halftime' || feel === 'jazz')) {
+      if (fillBar && ['rock', 'outrun', 'funk', 'breakbeat'].includes(feel)) {
+        const n = rd.pick([4, 6, 8])
+        for (let i = 0; i < n; i++) {
+          const s = 16 - n + i
+          put(b.t0 + sw(s / 4), 'tom', 0.6 + (0.3 * i) / n)
+          sc.drums[sc.drums.length - 1].rate = 1.45 - (0.75 * i) / n
+        }
+      } else if (fillBar && (feel === 'chillhop' || feel === 'boombap' || feel === 'halftime' || feel === 'jazz' || feel === 'onedrop')) {
         const fillPat = rd.pick([[12, 13, 14, 15], [12, 14, 15], [13, 14, 15], [10, 12, 14, 15]])
         fillPat.forEach((s, i) => put(b.t0 + sw(s / 4), rd.chance(0.25) ? 'perc' : 'snare', 0.35 + (0.5 * i) / fillPat.length))
       }
@@ -418,6 +658,9 @@ export function compose(plan: SongPlan): Score {
     }
     if (rhythm.length < 2) rhythm.push({ p: 0, d: 1.5 }, { p: 2, d: 2 })
     rhythm.sort((a, b) => a.p - b.p)
+    // at fast tempos (dnb) phrase over 4 bars instead of 2
+    const G = plan.bpm > 140 ? 2 : 1
+    if (G > 1) for (const r of rhythm) { r.p *= G; r.d *= G }
     const contour = rhythm.map(() => rl.weighted([[-2, 1], [-1, 3], [0, 1.2], [1, 3], [2, 1], [3, 0.4], [-3, 0.4]] as const))
     const answer = contour.map((s, i) => (i >= contour.length / 2 ? rl.weighted([[-2, 1], [-1, 3], [1, 2], [2, 1]] as const) : s))
 
@@ -428,9 +671,9 @@ export function compose(plan: SongPlan): Score {
     }
     let idx = -1
     const playPhrase = (startBar: number, nBars: number, sec: Section, kind: 'full' | 'sparse' | 'slow', lift: number) => {
-      for (let u = 0; u < nBars; u += 2) {
-        const variant = (u / 2) % 2 === 1 ? answer : contour
-        if (kind === 'sparse' && (u / 2) % 2 === 0) continue
+      for (let u = 0; u < nBars; u += 2 * G) {
+        const variant = (u / (2 * G)) % 2 === 1 ? answer : contour
+        if (kind === 'sparse' && (u / (2 * G)) % 2 === 0) continue
         const b0 = bars[startBar + u]
         if (!b0) break
         const notes = scaleNotes(b0.key)
@@ -458,7 +701,7 @@ export function compose(plan: SongPlan): Score {
               idx = j
             }
           }
-          const isLast = u + 2 >= nBars && i === rhythm.length - 1
+          const isLast = u + 2 * G >= nBars && i === rhythm.length - 1
           const d = (kind === 'slow' ? rh.d * 1.6 : rh.d) * (isLast ? 1.5 : 1)
           sc.lead.push({ t: b.t0 + sw(inBar) + rl.normal(0, 0.006), m, d: d * beat * 0.95, v: rl.range(0.55, 0.8) * (inBar % 1 ? 0.85 : 1) })
         })
@@ -478,8 +721,8 @@ export function compose(plan: SongPlan): Score {
   // ------------------------------------------------------------ extras (arp sparkles / counter line)
   if (layers.extras && r.extra.chance(0.65)) {
     const re = r.extra
-    const opts: LeadInst[] = (['bell', 'musicbox', 'vibes', 'guitar'] as LeadInst[]).filter((x) => x !== plan.lead && x !== plan.keys)
-    sc.extraInst = re.pick(opts)
+    const opts: LeadInst[] = plan.extras.filter((x) => x !== plan.lead && x !== plan.keys)
+    sc.extraInst = opts.length ? re.pick(opts) : plan.extras[0]
     const kind = re.weighted([['arp', 2], ['sparkle', 2], ['counter', 1]] as const)
     for (const b of bars) {
       const t = b.sec.type
@@ -517,6 +760,10 @@ export function compose(plan: SongPlan): Score {
     if (sec.type === 'intro' && plan.introFilter && sec.bars >= 2) {
       sc.filter.push({ t: t0, v: rm.range(350, 700), ramp: false })
       sc.filter.push({ t: t1 - beat * 0.5, v: 20000, ramp: true })
+    }
+    if (sec.type === 'build') {
+      sc.filter.push({ t: t0, v: rm.range(900, 1600), ramp: false })
+      sc.filter.push({ t: t1 - beat * 0.25, v: 20000, ramp: true })
     }
     if (sec.type === 'break' && plan.breakFilter && sec.bars >= 2) {
       sc.filter.push({ t: t0, v: 20000, ramp: false })

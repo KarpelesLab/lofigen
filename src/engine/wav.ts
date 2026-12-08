@@ -26,7 +26,10 @@ export function toPcm16(L: Float32Array, R: Float32Array, start = 0, end = L.len
   const out = new Int16Array(n * 2)
   for (let i = 0; i < n; i++) {
     for (let c = 0; c < 2; c++) {
-      const x = (c ? R : L)[start + i]
+      let x = (c ? R : L)[start + i]
+      // soft knee above -1 dBFS so nothing ever hard-clips
+      const ax = Math.abs(x)
+      if (ax > 0.89) x = Math.sign(x) * (0.89 + 0.1 * Math.tanh((ax - 0.89) / 0.1))
       const d = (Math.random() - Math.random()) / 32768
       const y = Math.max(-1, Math.min(1, x + d))
       out[i * 2 + c] = Math.round(y * 32767)

@@ -3,7 +3,7 @@
 import type { NoteEv } from './composer'
 import { ksPluck } from './samples'
 import { mtof } from './theory'
-import type { BassInst, KeysInst, LeadInst, PadInst } from './types'
+import type { BassInst, KeysInst, LeadInst, PadInst, Timbre } from './types'
 
 export type InstId = KeysInst | LeadInst | BassInst | `pad:${PadInst}`
 
@@ -13,7 +13,15 @@ const HARM: Record<string, number[]> = {
   round: [1, 0.25, 0.08],
   upright: [1, 0.6, 0.35, 0.22, 0.12, 0.07, 0.04],
   pad: [1, 1 / 2 ** 1.6, 1 / 3 ** 1.6, 1 / 4 ** 1.6, 1 / 5 ** 1.6, 1 / 6 ** 1.6],
+  // drawbar registrations (8' 4' 2⅔' 2' – 1⅓' – 1')
+  organ1: [1, 1, 0.6, 0.6, 0, 0.3, 0, 0.3],
+  organ2: [1, 0, 0.8, 0, 0, 0, 0, 0],
+  organ3: [1, 0.7, 0, 0.5, 0, 0, 0, 0.6],
+  melodica: [1, 0.5, 0.55, 0.3, 0.3, 0.18, 0.15, 0.1, 0.08],
 }
+
+const PULSE: Record<string, number> = { pulse50: 0.5, pulse25: 0.25, pulse12: 0.125 }
+const NEUTRAL: Timbre = { bright: 0.5, decay: 0.5, detune: 0.5, character: 0.5 }
 
 export class Instruments {
   private waves = new Map<string, PeriodicWave>()
@@ -42,10 +50,23 @@ export class Instruments {
   private wave(name: string): PeriodicWave {
     let w = this.waves.get(name)
     if (!w) {
-      const h = HARM[name]
-      const real = new Float32Array(h.length + 1)
-      const imag = new Float32Array(h.length + 1)
-      h.forEach((a, i) => (imag[i + 1] = a))
+      let real: Float32Array
+      let imag: Float32Array
+      if (name in PULSE) {
+        const D = PULSE[name]
+        const N = 32
+        real = new Float32Array(N + 1)
+        imag = new Float32Array(N + 1)
+        for (let n = 1; n <= N; n++) {
+          real[n] = (2 / (n * Math.PI)) * Math.sin(2 * Math.PI * n * D)
+          imag[n] = (2 / (n * Math.PI)) * (1 - Math.cos(2 * Math.PI * n * D))
+        }
+      } else {
+        const h = HARM[name]
+        real = new Float32Array(h.length + 1)
+        imag = new Float32Array(h.length + 1)
+        h.forEach((a, i) => (imag[i + 1] = a))
+      }
       w = this.ctx.createPeriodicWave(real, imag)
       this.waves.set(name, w)
     }
@@ -64,7 +85,7 @@ export class Instruments {
 
   private osc(type: OscillatorType | string, f: number, t: number, stop: number, detune = 0): OscillatorNode {
     const o = this.ctx.createOscillator()
-    if (type in HARM) o.setPeriodicWave(this.wave(type))
+    if (type in HARM || type in PULSE) o.setPeriodicWave(this.wave(type))
     else o.type = type as OscillatorType
     o.frequency.value = f
     if (detune) o.detune.value = detune
@@ -131,7 +152,10 @@ export class Instruments {
     this.live = keep
   }
 
-  play(inst: InstId, ev: NoteEv, out: AudioNode) {
+  private tn: Timbre = NEUTRAL
+
+  play(inst: InstId, ev: NoteEv, out: AudioNode, tone: Timbre = NEUTRAL) {
+    this.tn = tone
     const no = this.gain(1)
     no.connect(out)
     this.curEnd = ev.t + ev.d + 0.5
@@ -145,24 +169,28 @@ export class Instruments {
     const m = ev.m
     const f = mtof(m)
     const ctx = this.ctx
+    const T = this.tn
+    const br = 0.55 + 0.9 * T.bright // brightness multiplier
+    const dk = 0.55 + 0.9 * T.decay // decay multiplier
+    const dt = 2 + 14 * T.detune // detune spread in cents
     switch (inst) {
       case 'rhodes':
       case 'wurli': {
         const wurli = inst === 'wurli'
         const amp = this.gain(0)
-        const dec = wurli ? 0.9 : m < 60 ? 1.6 : m < 72 ? 1.1 : 0.7
+        const dec = (wurli ? 0.9 : m < 60 ? 1.6 : m < 72 ? 1.1 : 0.7) * dk
         const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 0.5, tau: dec, sus: 0, rel: 0.25 }) + 0.3
         const car = this.osc('sine', f, t, stop)
         const mod = this.osc('sine', f * (wurli ? 1 : 1), t, stop)
         const mg = this.gain(0)
-        const I = (wurli ? 1.2 + 2.2 * v : 0.6 + 1.6 * v) * (m < 72 ? 1 : 0.6)
+        const I = (wurli ? 1.2 + 2.2 * v : 0.6 + 1.6 * v) * (m < 72 ? 1 : 0.6) * br
         mg.gain.setValueAtTime(I * f, t)
         mg.gain.setTargetAtTime(I * f * (wurli ? 0.25 : 0.12), t, wurli ? 0.2 : 0.35)
         mod.connect(mg).connect(car.frequency)
         car.connect(amp).connect(out)
         if (f * 7 < this.sr * 0.4) {
           const tg = this.gain(0)
-          tg.gain.setValueAtTime(v * 0.05, t)
+          tg.gain.setValueAtTime(v * 0.1 * T.character, t)
           tg.gain.setTargetAtTime(0, t, 0.04)
           this.osc('sine', f * (wurli ? 5 : 7), t, t + 0.3).connect(tg).connect(out)
         }
@@ -171,17 +199,17 @@ export class Instruments {
       case 'piano': {
         const amp = this.gain(0)
         const off = Math.max(t + d, t + 0.01)
-        const dec = m < 48 ? 3.2 : m < 60 ? 2.4 : m < 72 ? 1.6 : 0.9
+        const dec = (m < 48 ? 3.2 : m < 60 ? 2.4 : m < 72 ? 1.6 : 0.9) * dk
         amp.gain.setValueAtTime(0, t)
         amp.gain.linearRampToValueAtTime(v * 0.45, t + 0.003)
         amp.gain.setTargetAtTime(v * 0.45 * 0.5, t + 0.003, 0.09)
         amp.gain.setTargetAtTime(0, t + 0.2, dec)
         amp.gain.setTargetAtTime(0, off, 0.08)
         const stop = off + 0.5
-        const lp = this.filter('lowpass', f * (3 + 6 * v) + 400, 0.5)
+        const lp = this.filter('lowpass', (f * (3 + 6 * v) + 400) * br, 0.5)
         lp.frequency.setTargetAtTime(f * 1.6 + 300, t, 0.35)
-        this.osc('piano', f, t, stop, -1.5).connect(lp)
-        this.osc('piano', f, t, stop, 1.8).connect(lp)
+        this.osc('piano', f, t, stop, -dt * 0.2).connect(lp)
+        this.osc('piano', f, t, stop, dt * 0.25).connect(lp)
         lp.connect(amp).connect(out)
         break
       }
@@ -199,21 +227,22 @@ export class Instruments {
         break
       }
       case 'vibes':
-        this.sineStack(out, t, d, f, v * 0.5, [[1, 1, 2.2], [4, 0.25, 0.25], [10, 0.06, 0.05]], 0.6)
+        this.sineStack(out, t, d, f, v * 0.5, [[1, 1, 2.2 * dk], [4, 0.25 * br, 0.25], [10, 0.06 * br, 0.05]], 0.6)
         break
       case 'musicbox':
-        this.sineStack(out, t, Math.max(d, 1.2), f, v * 0.45, [[1, 1, 1.0], [3, 0.3, 0.3], [5.9, 0.12, 0.08]], 0.4)
+        this.sineStack(out, t, Math.max(d, 1.2), f, v * 0.45, [[1, 1, 1.0 * dk], [3, 0.3 * br, 0.3], [5.9, 0.12 * br, 0.08]], 0.4)
         break
       case 'bell':
-        this.sineStack(out, t, Math.max(d, 0.8), f, v * 0.45, [[1, 1, 1.2], [2.76, 0.3, 0.25], [5.4, 0.1, 0.08]], 0.5)
+        this.sineStack(out, t, Math.max(d, 0.8), f, v * 0.45, [[1, 1, 1.2 * dk], [2.76, 0.3 * br, 0.25], [5.4, 0.1 * br, 0.08]], 0.5)
         break
       case 'synthkeys': {
         const amp = this.gain(0)
         const stop = this.env(amp.gain, t, d, { a: 0.012, peak: v * 0.3, tau: 0.35, sus: 0.5, rel: 0.3 })
-        const lp = this.filter('lowpass', 2500 + 3000 * v, 1)
-        lp.frequency.setTargetAtTime(700 + f, t, 0.4)
-        this.osc('sawtooth', f, t, stop, -8).connect(lp)
-        this.osc('sawtooth', f, t, stop, 8).connect(lp)
+        const lp = this.filter('lowpass', (2500 + 3000 * v) * br, 1)
+        lp.frequency.setTargetAtTime((700 + f) * br, t, 0.4 * dk)
+        const wt = T.character < 0.4 ? 'sawtooth' : T.character < 0.75 ? 'pulse25' : 'triangle'
+        this.osc(wt, f, t, stop, -dt).connect(lp)
+        this.osc(wt, f, t, stop, dt).connect(lp)
         lp.connect(amp).connect(out)
         break
       }
@@ -221,14 +250,14 @@ export class Instruments {
         const amp = this.gain(0)
         const stop = this.env(amp.gain, t, d, { a: 0.07, peak: v * 0.5, tau: 0.5, sus: 0.85, rel: 0.14 })
         const o = this.osc('flute', f, t, stop)
-        this.vibrato(o.frequency, t, stop, 5.2, f * 0.005, 0.4)
+        this.vibrato(o.frequency, t, stop, 5.2, f * (0.002 + 0.006 * T.detune), 0.4)
         o.connect(amp).connect(out)
         const nz = ctx.createBufferSource()
         nz.buffer = this.noiseBuf
         nz.loop = true
         const bp = this.filter('bandpass', f * 2, 1.2)
         const ng = this.gain(0)
-        this.env(ng.gain, t, d, { a: 0.03, peak: v * 0.06, tau: 0.15, sus: 0.4, rel: 0.1 })
+        this.env(ng.gain, t, d, { a: 0.03, peak: v * 0.12 * T.character, tau: 0.15, sus: 0.4, rel: 0.1 })
         nz.connect(bp).connect(ng).connect(out)
         nz.start(t, (m * 0.137) % 1.5)
         nz.stop(stop)
@@ -251,14 +280,14 @@ export class Instruments {
         if (prev) o.frequency.setTargetAtTime(f, t, 0.025)
         this.glide.set('softsaw', f)
         this.vibrato(o.frequency, t, stop, 5, f * 0.003, 0.35)
-        const lp = this.filter('lowpass', Math.min(f * 3, 4000), 2)
+        const lp = this.filter('lowpass', Math.min(f * 3 * br, 5000), 1 + 3 * T.character)
         o.connect(lp).connect(amp).connect(out)
         break
       }
       // ---- bass
       case 'round': {
         const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.008, peak: v * 0.8, tau: 1.2, sus: 0, rel: 0.1 })
+        const stop = this.env(amp.gain, t, d, { a: 0.008, peak: v * 0.8, tau: 1.2 * dk, sus: 0, rel: 0.1 })
         this.osc('round', f, t, stop).connect(amp).connect(out)
         break
       }
@@ -267,14 +296,14 @@ export class Instruments {
         const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 1.1, tau: 0.75, sus: 0, rel: 0.07 })
         const o = this.osc('upright', f * 1.012, t, stop)
         o.frequency.setTargetAtTime(f, t, 0.02)
-        const lp = this.filter('lowpass', f * 7, 0.8)
+        const lp = this.filter('lowpass', f * 7 * br, 0.8)
         lp.frequency.setTargetAtTime(f * 2.2, t, 0.12)
         o.connect(lp).connect(amp).connect(out)
         break
       }
       case '808': {
         const amp = this.gain(0)
-        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.9, tau: 2.0, sus: 0.35, rel: 0.08 })
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.9, tau: 2.0 * dk, sus: 0.35, rel: 0.08 })
         const o = this.osc('sine', f * 1.6, t, stop)
         o.frequency.setTargetAtTime(f, t, 0.02)
         if (ev.slide !== undefined) o.frequency.setTargetAtTime(mtof(ev.slide), Math.max(t + 0.1, t + d - 0.18), 0.05)
@@ -284,7 +313,7 @@ export class Instruments {
       case 'synth': {
         const amp = this.gain(0)
         const stop = this.env(amp.gain, t, d, { a: 0.005, peak: v * 0.5, tau: 0.5, sus: 0.55, rel: 0.07 })
-        const lp = this.filter('lowpass', f * 5, 3)
+        const lp = this.filter('lowpass', f * 5 * br, 1 + 4 * T.character)
         lp.frequency.setTargetAtTime(f * 1.8, t, 0.15)
         this.osc('sawtooth', f, t, stop).connect(lp)
         const sub = this.gain(0.6)
@@ -298,16 +327,213 @@ export class Instruments {
       case 'pad:choir': {
         const kind = inst.slice(4)
         const amp = this.gain(0)
-        const a = kind === 'strings' ? 0.5 : kind === 'choir' ? 1.2 : 0.9
+        const a = (kind === 'strings' ? 0.5 : kind === 'choir' ? 1.2 : 0.9) * dk
         const off = Math.max(t + d, t + a)
         amp.gain.setValueAtTime(0, t)
         amp.gain.linearRampToValueAtTime(v * 0.12, t + a)
         amp.gain.setTargetAtTime(0, off, 0.45)
         const stop = off + 2.2
-        const lp = this.filter('lowpass', kind === 'choir' ? 1000 : kind === 'strings' ? 1600 : 1900, kind === 'choir' ? 2 : 0.6)
+        const lp = this.filter('lowpass', (kind === 'choir' ? 1000 : kind === 'strings' ? 1600 : 1900) * br, kind === 'choir' ? 2 : 0.6)
         const type = kind === 'warm' ? 'pad' : kind === 'strings' ? 'sawtooth' : 'triangle'
-        for (const det of [-8, 0, 9]) this.osc(type, f, t, stop, det).connect(lp)
+        for (const det of [-dt * 0.7, 0, dt * 0.8]) this.osc(type, f, t, stop, det).connect(lp)
         lp.connect(amp).connect(out)
+        break
+      }
+      // ---- new keys
+      case 'distguitar': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.004, peak: v * 0.35, tau: 1.2 * dk, sus: 0.6, rel: 0.06 })
+        const lp = this.filter('lowpass', Math.min(f * 8 * br, 4500), 0.7)
+        this.osc('sawtooth', f, t, stop, -dt * 0.4).connect(lp)
+        this.osc(T.character > 0.5 ? 'square' : 'sawtooth', f, t, stop, dt * 0.4).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'organ': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.006, peak: v * 0.32, tau: 3, sus: 0.95, rel: 0.05 })
+        const reg = T.character < 0.33 ? 'organ1' : T.character < 0.66 ? 'organ2' : 'organ3'
+        this.osc(reg, f, t, stop, -dt * 0.15).connect(amp)
+        const click = this.gain(0)
+        click.gain.setValueAtTime(v * 0.08 * br, t)
+        click.gain.setTargetAtTime(0, t, 0.004)
+        this.osc('sine', f * 4, t, t + 0.04).connect(click).connect(out)
+        amp.connect(out)
+        break
+      }
+      case 'clav': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.4, tau: 0.3 * dk, sus: 0.25, rel: 0.025 })
+        const hp = this.filter('highpass', 220, 0.7)
+        const lp = this.filter('lowpass', f * 10 * br, 2)
+        lp.frequency.setTargetAtTime(f * 3 * br, t, 0.07)
+        this.osc(T.character > 0.5 ? 'pulse25' : 'pulse12', f, t, stop).connect(hp).connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'stab': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.32, tau: 0.18 * dk, sus: 0.15, rel: 0.06 })
+        const lp = this.filter('lowpass', (900 + 5000 * v) * br, 2 + 4 * T.character)
+        lp.frequency.setTargetAtTime(450 * br, t, 0.1 * dk)
+        this.osc('sawtooth', f, t, stop, -dt).connect(lp)
+        this.osc('sawtooth', f, t, stop, dt).connect(lp)
+        this.osc('square', f / 2, t, stop).connect(this.gain(0.4)).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'pluck': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, Math.min(d, 0.4), { a: 0.002, peak: v * 0.42, tau: 0.12 + 0.4 * T.decay, sus: 0, rel: 0.15 })
+        const lp = this.filter('lowpass', f * (4 + 8 * T.bright), 1 + 3 * T.character)
+        lp.frequency.setTargetAtTime(f * 1.2, t, 0.05 + 0.12 * T.decay)
+        this.osc('sawtooth', f, t, stop, -dt * 0.5).connect(lp)
+        this.osc('sawtooth', f, t, stop, dt * 0.5).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'chip': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.001, peak: v * 0.22, tau: 0.25 + 1.5 * T.decay, sus: 0.5, rel: 0.02 })
+        this.osc(T.character > 0.5 ? 'pulse50' : 'pulse25', f, t, stop).connect(amp).connect(out)
+        break
+      }
+      case 'harp':
+        this.sineStack(out, t, Math.max(d, 1.5), f, v * 0.5, [[1, 1, 1.5 * dk], [2, 0.35 * br, 0.5], [3, 0.15 * br, 0.2], [4.02, 0.06 * br, 0.1]], 0.8)
+        break
+      case 'marimba':
+        this.sineStack(out, t, Math.max(d, 0.4), f, v * 0.6, [[1, 1, 0.35 * dk], [3.93, 0.3 * br, 0.06], [9.2, 0.08 * br, 0.02]], 0.2)
+        break
+      case 'kalimba': {
+        const end = this.sineStack(out, t, Math.max(d, 0.8), f, v * 0.55, [[1, 1, 0.9 * dk], [3.0, 0.12 * br, 0.15], [5.6, 0.18 * br, 0.05]], 0.4)
+        this.curEnd = Math.max(this.curEnd, end)
+        break
+      }
+      // ---- new leads
+      case 'distlead': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.006, peak: v * 0.3, tau: 1.5, sus: 0.85, rel: 0.08 })
+        const prev = this.glide.get('distlead')
+        const o = this.osc('sawtooth', prev && Math.abs(prev / f - 1) < 0.3 ? prev : f, t, stop)
+        o.frequency.setTargetAtTime(f, t, 0.02)
+        this.glide.set('distlead', f)
+        this.vibrato(o.frequency, t, stop, 5.5, f * (0.006 + 0.01 * T.detune), 0.25)
+        const lp = this.filter('lowpass', 3500 * br, 1)
+        o.connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'supersaw': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.02, peak: v * 0.16, tau: 0.6, sus: 0.85, rel: 0.3 })
+        const lp = this.filter('lowpass', (2500 + 4000 * T.bright), 0.8)
+        const spread = 10 + 25 * T.detune
+        for (const k of [-1, -0.45, 0, 0.5, 1]) this.osc('sawtooth', f, t, stop, k * spread).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'brass': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.035, peak: v * 0.32, tau: 0.5, sus: 0.85, rel: 0.12 })
+        const lp = this.filter('lowpass', f * 1.2, 1.2)
+        lp.frequency.setValueAtTime(f * 1.2, t)
+        lp.frequency.linearRampToValueAtTime(f * (3 + 4 * T.bright) * (0.7 + 0.5 * v), t + 0.07)
+        lp.frequency.setTargetAtTime(f * (2.5 + 2 * T.bright), t + 0.07, 0.3)
+        const o1 = this.osc('sawtooth', f, t, stop, -dt * 0.3)
+        const o2 = this.osc('sawtooth', f, t, stop, dt * 0.3)
+        this.vibrato(o1.frequency, t, stop, 5.3, f * 0.004, 0.35)
+        o1.connect(lp)
+        o2.connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'melodica': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.025, peak: v * 0.55, tau: 0.6, sus: 0.9, rel: 0.08 })
+        const o = this.osc('melodica', f, t, stop)
+        this.vibrato(o.frequency, t, stop, 4.8, f * (0.002 + 0.004 * T.detune), 0.3)
+        const lp = this.filter('lowpass', 2600 * br, 1)
+        o.connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'chiplead': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.38, tau: 0.6, sus: 0.8, rel: 0.02 })
+        const o = this.osc(T.character > 0.5 ? 'pulse25' : 'pulse12', f, t, stop)
+        this.vibrato(o.frequency, t, stop, 6, f * 0.012, 0.18)
+        o.connect(amp).connect(out)
+        break
+      }
+      case 'sax': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.04, peak: v * 0.34, tau: 0.5, sus: 0.85, rel: 0.1 })
+        const o = this.osc('sawtooth', f * 0.985, t, stop)
+        o.frequency.setTargetAtTime(f, t, 0.03)
+        this.vibrato(o.frequency, t, stop, 5, f * 0.006, 0.3)
+        const lp = this.filter('lowpass', f * (2.5 + 3 * v) * br, 2)
+        const pk = this.filter('peaking', 1500, 1.5)
+        pk.gain.value = 6
+        o.connect(lp).connect(pk).connect(amp).connect(out)
+        const nz = ctx.createBufferSource()
+        nz.buffer = this.noiseBuf
+        nz.loop = true
+        const bp = this.filter('bandpass', 2500, 1)
+        const ng = this.gain(0)
+        this.env(ng.gain, t, d, { a: 0.02, peak: v * 0.05, tau: 0.1, sus: 0.3, rel: 0.08 })
+        nz.connect(bp).connect(ng).connect(out)
+        nz.start(t, (m * 0.211) % 1.5)
+        nz.stop(stop)
+        break
+      }
+      // ---- new basses
+      case 'acid': {
+        const amp = this.gain(0)
+        const acc = !!ev.acc
+        const stop = this.env(amp.gain, t, d, { a: 0.003, peak: v * (acc ? 0.5 : 0.36), tau: 0.5, sus: 0.8, rel: 0.02 })
+        const prev = this.glide.get('acid')
+        const o = this.osc(T.character > 0.65 ? 'square' : 'sawtooth', ev.glide && prev ? prev : f, t, stop)
+        if (ev.glide && prev) o.frequency.setTargetAtTime(f, t, 0.035)
+        this.glide.set('acid', f)
+        const cut = ev.cut ?? 0.4
+        const base = 120 + cut * cut * 3200
+        const lp = this.filter('lowpass', base * (acc ? 5 : 3), 9 + 10 * T.bright)
+        lp.frequency.setTargetAtTime(base, t, 0.06 + 0.2 * T.decay)
+        o.connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'reese': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.012, peak: v * 0.4, tau: 2, sus: 0.9, rel: 0.1 })
+        const lp = this.filter('lowpass', 350 + 900 * T.bright, 1.4)
+        const spread = 12 + 22 * T.detune
+        this.osc('sawtooth', f, t, stop, -spread).connect(lp)
+        this.osc('sawtooth', f, t, stop, spread).connect(lp)
+        lp.connect(amp)
+        this.osc('sine', f, t, stop).connect(this.gain(0.8)).connect(amp)
+        amp.connect(out)
+        break
+      }
+      case 'pick': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.003, peak: v * 0.55, tau: 0.5 * dk, sus: 0.35, rel: 0.05 })
+        const lp = this.filter('lowpass', f * 12 * br, 0.9)
+        lp.frequency.setTargetAtTime(f * 3, t, 0.15)
+        this.osc('sawtooth', f, t, stop).connect(lp)
+        this.osc('sine', f, t, stop).connect(this.gain(0.7)).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
+      case 'slap': {
+        const amp = this.gain(0)
+        const pop = v > 0.85
+        const stop = this.env(amp.gain, t, d, { a: 0.002, peak: v * 0.8, tau: 0.35 * dk, sus: 0.2, rel: 0.04 })
+        const lp = this.filter('lowpass', f * (pop ? 30 : 16) * br, 1.5)
+        lp.frequency.setTargetAtTime(f * 3, t, 0.05)
+        this.osc('upright', f, t, stop).connect(lp).connect(amp).connect(out)
+        break
+      }
+      case 'chipbass': {
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.001, peak: v * 0.7, tau: 3, sus: 0.9, rel: 0.02 })
+        this.osc('triangle', f, t, stop).connect(amp).connect(out)
         break
       }
       case 'pad:none':

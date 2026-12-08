@@ -3,7 +3,7 @@
 import { Rng, hashSeed } from './rng'
 import { STYLE_MAP, STYLES } from './styles'
 import { MODE_SCALES, pickProgression, pickRelatedProgression, type ModeId } from './theory'
-import type { GenSettings, Section, SectionType, SongPlan, StyleId } from './types'
+import type { GenSettings, Section, SectionType, SongPlan, StyleId, Timbre } from './types'
 
 /** ring-out rendered after the last bar */
 export const TAIL = 3.5
@@ -80,6 +80,69 @@ function buildStructure(rng: Rng, B: number): Section[] {
   })
 }
 
+const CLUB_BODY: SectionType[] = ['A', 'B', 'break', 'build', 'B', 'A', 'B', 'break', 'build', 'B']
+
+function buildClubStructure(rng: Rng, B: number): Section[] {
+  if (B < 28) return buildStructure(rng, B)
+  const out: { type: SectionType; bars: number }[] = []
+  const intro = B >= 56 ? 8 : 4
+  const outro = B >= 56 ? 8 : 4
+  let body = B - intro - outro
+  out.push({ type: 'intro', bars: intro })
+  let i = 0
+  while (body > 0) {
+    const type = CLUB_BODY[i % CLUB_BODY.length]
+    let size = type === 'build' ? (body >= 40 ? 4 : 2) : type === 'break' ? rng.pick([4, 8]) : 8
+    size = Math.min(size, body)
+    if (body - size > 0 && body - size < 4) size = body
+    out.push({ type, bars: size })
+    body -= size
+    i++
+  }
+  // never end the body on a build
+  const last = out[out.length - 1]
+  if (last.type === 'build') last.type = 'B'
+  out.push({ type: 'outro', bars: outro })
+  let bar = 0
+  return out.map((s) => {
+    const r = { ...s, startBar: bar }
+    bar += s.bars
+    return r
+  })
+}
+
+/**
+ * Playlist theme: songs come in blocks that share an anchor style. Each new
+ * block drifts to a neighbouring style (or, with more variety, anywhere).
+ */
+export function themeFor(seed: number, index: number, gen: GenSettings): StyleId {
+  const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
+  const v = gen.variety
+  const blockLen = Math.round(4 + 8 * (1 - v))
+  const block = Math.floor(index / blockLen)
+  let theme = new Rng(hashSeed(seed, 'theme', 0)).pick(enabled)
+  for (let b = 1; b <= block; b++) {
+    const r = new Rng(hashSeed(seed, 'theme', b))
+    if (r.chance(0.35 * (1 - v))) continue // linger on the same theme
+    const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
+    const others = enabled.filter((x) => x !== theme)
+    if (nb.length && r.chance(0.85 - 0.5 * v)) theme = r.pick(nb)
+    else if (others.length) theme = r.pick(others)
+  }
+  return theme
+}
+
+function pickStyle(rng: Rng, theme: StyleId, gen: GenSettings): StyleId {
+  const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
+  const v = gen.variety
+  if (rng.chance(1 - v)) return theme
+  const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
+  if (nb.length && rng.chance(1 - v)) return rng.pick(nb)
+  return rng.pick(enabled)
+}
+
+const tone = (rng: Rng): Timbre => ({ bright: rng.next(), decay: rng.next(), detune: rng.next(), character: rng.next() })
+
 export interface PlanContext {
   prevKey?: number
   prevStyle?: StyleId
@@ -90,9 +153,8 @@ export interface PlanContext {
 
 export function planSong(seed: number, index: number, gen: GenSettings, pc: PlanContext = {}): SongPlan {
   const rng = new Rng(hashSeed(seed, 'song', index))
-  const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
-  let styleId = rng.pick(enabled)
-  if (enabled.length > 1 && styleId === pc.prevStyle && rng.chance(0.6)) styleId = rng.pick(enabled.filter((s) => s !== styleId))
+  const theme = themeFor(seed, index, gen)
+  const styleId = pickStyle(rng, theme, gen)
   const st = STYLE_MAP[styleId]
   const cx = gen.complexity
   const en = gen.energy
@@ -116,7 +178,8 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   else bpm = Math.round(bpm * 10) / 10
   const beat = 60 / bpm
   const bar = beat * 4
-  const sections = buildStructure(rng, totalBars)
+  const form = st.form ?? 'song'
+  const sections = form === 'club' ? buildClubStructure(rng, totalBars) : buildStructure(rng, totalBars)
 
   const swingStyle = rng.range(st.swing[0], st.swing[1])
   const swing = clamp(0.5 + (swingStyle - 0.5) * gen.swing * 2, 0.5, 0.72)
@@ -125,8 +188,24 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   if (en < 0.25 && drums !== 'none' && rng.chance(0.5)) drums = 'ambient'
   if (en > 0.75 && drums === 'ambient' && rng.chance(0.6)) drums = 'halftime'
 
+  const keys = rng.weighted(st.keys)
+  let comp = rng.weighted(st.comps)
+  if (keys === 'distguitar') comp = 'power'
+  else if (comp === 'power') comp = 'strum'
+  if (keys === 'clav' && rng.chance(0.7)) comp = 'scratch'
+  else if (comp === 'scratch' && keys !== 'clav' && keys !== 'guitar') comp = 'stabs'
+  const bass = rng.weighted(st.bass)
+  let bassline = rng.weighted(st.basslines)
+  if (bass === 'acid') bassline = 'acid'
+  else if (bass === 'reese' && form === 'club') bassline = 'reese'
+  else if (bassline === 'acid') bassline = 'offbeat'
+  const dbl = st.doubles?.filter(([k]) => k !== keys) ?? []
+  const keys2 = dbl.length && rng.chance(0.35) ? rng.weighted(dbl) : null
+  const tr = rng.fork('tone')
+
   const crush = rng.chance(st.crushChance) ? rng.range(0.25, 0.75) : 0
-  const lead = rng.weighted(st.leads)
+  let lead = rng.weighted(st.leads)
+  if ((lead as string) === keys) lead = rng.weighted(st.leads)
   const hasB = sections.some((s) => s.type === 'B')
   const ending = pc.last ? (rng.chance(0.8) ? 'ring' : 'fade') : rng.chance(st.tapeStopChance) ? 'tapestop' : rng.chance(0.3) ? 'fade' : 'ring'
 
@@ -151,24 +230,30 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     progB,
     progBridge,
     chordBars: bpm > 96 || rng.chance(0.3) ? 2 : 1,
-    keys: rng.weighted(st.keys),
+    keys,
     lead,
-    bass: rng.weighted(st.bass),
+    bass,
     pad: rng.weighted(st.pads),
     drums,
     kit: rng.weighted(st.kits),
-    comp: rng.weighted(st.comps),
-    bassline: rng.weighted(st.basslines),
+    comp,
+    bassline,
     energy: clamp(en + rng.normal(0, 0.1), 0, 1),
     complexity: clamp(cx + rng.normal(0, 0.1), 0, 1),
     pump: gen.pump,
     layers: { ...gen.layers },
     reverb: st.reverb,
     crush,
-    introFilter: rng.chance(0.55),
-    breakFilter: rng.chance(0.5),
+    introFilter: rng.chance(form === 'club' ? 0.75 : 0.55),
+    breakFilter: rng.chance(form === 'club' ? 0.85 : 0.5),
     ending,
-    liftLast: hasB && cx > 0.45 && rng.chance(0.18) ? rng.pick([1, 2]) : 0,
+    liftLast: hasB && cx > 0.45 && form === 'song' && rng.chance(0.18) ? rng.pick([1, 2]) : 0,
+    form,
+    keysEcho: st.keysEcho ?? 0,
+    keys2,
+    extras: st.extras ?? ['bell', 'musicbox', 'vibes', 'guitar', 'kalimba', 'marimba'],
+    theme,
+    tone: { keys: tone(tr), lead: tone(tr), bass: tone(tr), pad: tone(tr), drums: tone(tr) },
   }
 }
 
@@ -194,6 +279,12 @@ export function planMix(seed: number, gen: GenSettings, duration: number): { son
     t += p.musicLen + GAP
   }
   return { songs, starts }
+}
+
+/** Each playlist (seed) decides whether it's "on a record": none, or a light 10–20% crackle. */
+export function playlistVinyl(seed: number): number {
+  const r = new Rng(hashSeed(seed, 'vinyl'))
+  return r.chance(0.4) ? 0 : Math.round(r.range(0.1, 0.2) * 100) / 100
 }
 
 export function modeLabel(mode: ModeId): string {

@@ -6,8 +6,19 @@ import type { SongPlan } from './types'
 
 const DRUM_GAIN: Record<DrumKind, number> = {
   kick: 1, snare: 0.72, rim: 0.45, hat: 0.3, ohat: 0.26, shaker: 0.14, ride: 0.26, brush: 0.35, perc: 0.45,
+  crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18,
 }
-const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1 }
+const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1, crash: -0.35, clap: 0.05 }
+
+/** instruments that go through a distortion + cabinet stage on their bus */
+const DRIVE: Partial<Record<string, [drive: number, cab: number]>> = {
+  distguitar: [7, 4200], distlead: [9, 4500], reese: [2.2, 2500], acid: [2, 6000], organ: [1.6, 7000], clav: [1.4, 8000],
+}
+
+const KEYS_GAIN: Record<string, number> = {
+  rhodes: 1.05, wurli: 0.95, piano: 1.2, guitar: 1.1, vibes: 1.0, musicbox: 0.85, synthkeys: 1.3, distguitar: 0.3, organ: 1.3,
+  clav: 1.0, stab: 1.7, pluck: 1.5, chip: 1.3, harp: 1.0, marimba: 1.1,
+}
 
 export interface RenderedSong {
   plan: SongPlan
@@ -31,13 +42,31 @@ export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw
   const runBucket = (k: number) => buckets[k]?.forEach((f) => f())
   runBucket(0)
   runBucket(1)
-  for (let k = 1; k * W < total - 0.05 && k + 1 < buckets.length; k++) {
-    ctx.suspend(k * W).then(() => {
-      ins.reap(k * W)
-      runBucket(k + 1)
-      ctx.resume()
-    })
+  // node-web-audio-api's suspend() is unreliable (native panics), and its
+  // engine doesn't need the trick as badly: schedule everything up front there.
+  const jit = typeof window !== 'undefined' && !(globalThis as { __lofigenNoJit?: boolean }).__lofigenNoJit
+  let flushed = false
+  const flushAll = (from: number) => {
+    if (flushed) return
+    flushed = true
+    for (let j = from; j < buckets.length; j++) runBucket(j)
   }
+  if (!jit) flushAll(2)
+  else
+    for (let k = 1; k * W < total - 0.05 && k + 1 < buckets.length; k++) {
+      ctx
+        .suspend(k * W)
+        .then(() => {
+          ins.reap(k * W)
+          if (!flushed) runBucket(k + 1)
+          return ctx.resume()
+        })
+        .catch((e) => {
+          // never lose notes: fall back to scheduling the rest immediately
+          console.warn('[lofigen] suspend failed, scheduling remaining notes up front', e)
+          flushAll(k + 1)
+        })
+    }
   const buffer = await ctx.startRendering()
   if (!opts.raw) postProcess(buffer, plan, score)
   return { plan, buffer }
@@ -165,41 +194,62 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
     }
   }
 
-  // keys: optional autopan tremolo for electric pianos
+  const drive = (inst: string, dest: AudioNode): AudioNode => {
+    const d = DRIVE[inst]
+    if (!d) return dest
+    const pre = g(1)
+    const sh = ctx.createWaveShaper()
+    sh.curve = tanhCurve(d[0])
+    sh.oversample = '2x'
+    const hp = ctx.createBiquadFilter()
+    hp.type = 'highpass'
+    hp.frequency.value = 80
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'lowpass'
+    lp.frequency.value = d[1]
+    pre.connect(sh).connect(hp).connect(lp).connect(g(d[0] > 4 ? 0.5 : 0.8)).connect(dest)
+    return pre
+  }
+
+  // keys: optional autopan tremolo for electric pianos (fast rotary for organ)
   let keysDest: AudioNode = duck
-  if (plan.keys === 'rhodes' || plan.keys === 'wurli') {
+  if (plan.keys === 'rhodes' || plan.keys === 'wurli' || plan.keys === 'organ') {
     const ap = panner(0)
     const lfo = ctx.createOscillator()
-    lfo.frequency.value = 1 / (plan.beat * 2)
-    const depth = g(0.35)
+    lfo.frequency.value = plan.keys === 'organ' ? 5.5 : 1 / (plan.beat * 2)
+    const depth = g(plan.keys === 'organ' ? 0.2 : 0.35)
     lfo.connect(depth).connect(ap.pan)
     lfo.start(0)
     ap.connect(duck)
     keysDest = ap
   }
-  const keysGain = { rhodes: 1.05, wurli: 0.95, piano: 1.2, guitar: 1.1, vibes: 1.0, musicbox: 0.85, synthkeys: 1.6 }[plan.keys]
-  const keys = part(keysGain, keysDest, 0.35)
-  const play = (inst: InstId, evs: NoteEv[], dest: (p?: number) => AudioNode) => {
+  const keys = part(KEYS_GAIN[plan.keys] ?? 1, drive(plan.keys, keysDest), 0.35, plan.keysEcho)
+  const tone = plan.tone
+  const play = (inst: InstId, evs: NoteEv[], dest: (p?: number) => AudioNode, tn = tone.keys) => {
     for (const e of evs) {
       const d = dest(e.pan)
-      jobs.push({ t: e.t, run: () => ins.play(inst, e, d) })
+      jobs.push({ t: e.t, run: () => ins.play(inst, e, d, tn) })
     }
   }
   play(plan.keys, sc.keys, keys)
+  if (plan.keys2 && sc.keys2.length) {
+    const k2 = part(0.6 * (KEYS_GAIN[plan.keys2] ?? 1), drive(plan.keys2, duck), 0.45, plan.keysEcho * 0.5 + 0.1)
+    play(plan.keys2, sc.keys2, k2, { ...tone.keys, character: 1 - tone.keys.character })
+  }
 
   if (sc.pad.length) {
     const pad = part(0.5, duck, 0.7)
-    play(`pad:${plan.pad}`, sc.pad, pad)
+    play(`pad:${plan.pad}`, sc.pad, pad, tone.pad)
   }
 
   if (sc.lead.length) {
-    const lead = part(0.7, mix, 0.45, 0.35)
-    play(plan.lead, sc.lead, () => lead(0.15))
+    const lead = part(plan.lead === 'supersaw' ? 0.5 : 0.7, drive(plan.lead, mix), 0.45, 0.35)
+    play(plan.lead, sc.lead, () => lead(0.15), tone.lead)
   }
 
   if (sc.extra.length) {
     const extra = part(0.55, mix, 0.6, 0.5)
-    play(sc.extraInst, sc.extra, () => extra(-0.35))
+    play(sc.extraInst, sc.extra, () => extra(-0.35), tone.lead)
   }
 
   if (sc.bass.length) {
@@ -217,12 +267,13 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): { jobs
       sh.connect(lp).connect(hp)
       dest = sh
     }
-    const bass = part(plan.bass === '808' ? 0.13 : 0.42, dest, 0)
-    play(plan.bass, sc.bass, bass)
+    const bassGain: Record<string, number> = { '808': 0.13, acid: 0.55, reese: 0.3, pick: 0.42, slap: 0.4, chipbass: 0.32 }
+    const bass = part(bassGain[plan.bass] ?? 0.42, drive(plan.bass, dest), 0)
+    play(plan.bass, sc.bass, bass, tone.bass)
   }
 
   if (sc.drums.length) {
-    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 0.95, '808': 0.5 }[plan.kit])
+    const drumBus = g({ dusty: 0.4, tight: 0.45, soft: 0.55, jazz: 1.2, '808': 0.5, rock: 0.42, '909': 0.28, break: 0.42, chip: 0.4 }[plan.kit])
     if (plan.kit === 'dusty' || plan.kit === 'tight') {
       const sh = ctx.createWaveShaper()
       sh.curve = tanhCurve(plan.kit === 'dusty' ? 1.6 : 1.3)
@@ -286,10 +337,14 @@ function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuf
   const R = buf.getChannelData(1)
   const rr: Partial<Record<DrumKind, number>> = {}
   for (const e of sc.drums) {
+    if (e.kind === 'riser') {
+      riser(L, R, e.t, e.d ?? 2, e.v * DRUM_GAIN.riser, sr)
+      continue
+    }
     const set = kit[e.kind]
     const i = (rr[e.kind] = (rr[e.kind] ?? 0) + 1)
     const smp = set[i % set.length]
-    const rate = 1 + (((i * 7919) % 13) - 6) * 0.003
+    const rate = e.rate ?? 1 + (((i * 7919) % 13) - 6) * 0.003
     const p = DRUM_PAN[e.kind] ?? 0
     const gain = e.v * DRUM_GAIN[e.kind]
     const gl = gain * Math.cos(((p + 1) * Math.PI) / 4) * Math.SQRT2
@@ -307,4 +362,29 @@ function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuf
     }
   }
   return buf
+}
+
+/** white-noise sweep rising into a drop */
+function riser(L: Float32Array, R: Float32Array, t: number, d: number, gain: number, sr: number) {
+  const s0 = Math.floor(t * sr)
+  const n = Math.min(Math.floor(d * sr), L.length - s0)
+  let seed = 0x9e3779b9
+  let l1 = 0, l2 = 0, r1 = 0, r2 = 0
+  for (let i = 0; i < n; i++) {
+    const x = i / n
+    const fc = 300 * Math.pow(9000 / 300, x)
+    const a = 1 - Math.exp((-2 * Math.PI * fc) / sr)
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    const nl = seed / 2147483648 - 1
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    const nr = seed / 2147483648 - 1
+    // band-ish: low pass minus a slower low pass
+    l1 += a * (nl - l1)
+    l2 += a * 0.25 * (l1 - l2)
+    r1 += a * (nr - r1)
+    r2 += a * 0.25 * (r1 - r2)
+    const env = gain * x * x * (i > n - 0.01 * sr ? (n - i) / (0.01 * sr) : 1)
+    L[s0 + i] += (l1 - l2) * env * 2
+    R[s0 + i] += (r1 - r2) * env * 2
+  }
 }
