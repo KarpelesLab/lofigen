@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import ExportPanel from './components/ExportPanel.vue'
+import ScenePanel from './components/ScenePanel.vue'
+import Thumbs from './components/Thumbs.vue'
 import Slider from './components/Slider.vue'
 import Timeline from './components/Timeline.vue'
 import Visualizer from './components/Visualizer.vue'
@@ -10,10 +12,10 @@ import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
 import { STYLES, STYLE_MAP } from './engine/styles'
 import { NOTE_NAMES } from './engine/theory'
 import type { Layers, SongPlan, StyleId } from './engine/types'
-import { effectiveFx, randomSeed, resetDefaults, shareLink, state, surprise } from './store'
+import { effectiveFx, liveGen, randomSeed, resetDefaults, sceneActive, shareLink, state, surprise } from './store'
+import { SCENE_MAP } from './scenes'
 
-const clone = <T,>(x: T): T => structuredClone(toRaw(x))
-const player = new LivePlayer(clone(state.gen), effectiveFx(state.seed), state.seed)
+const player = new LivePlayer(liveGen(), effectiveFx(state.seed), state.seed)
 const liveFx = () => player.setFx(effectiveFx(player.seed))
 
 const ui = reactive({
@@ -68,7 +70,7 @@ function likeThis() {
   if (ui.pinned) player.pin(null)
   else if (plan.value) player.pin(plan.value)
 }
-const hue = computed(() => plan.value?.hue ?? 28)
+const hue = computed(() => SCENE_MAP[sceneActive() ?? '']?.hue ?? plan.value?.hue ?? 28)
 watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
 
 // media session (lock screen / hardware keys)
@@ -88,19 +90,31 @@ watch(() => [state.fx, state.vinylAuto], liveFx, { deep: true })
 const autoVinyl = computed(() => effectiveFx(ui.seed).vinyl)
 let genTimer = 0
 const pendingGen = ref(false)
+// live settings = vibe + learned taste + time-of-day drift (exports use state.gen alone)
+let sentGen = JSON.stringify(liveGen())
 watch(
-  () => state.gen,
-  () => {
+  () => JSON.stringify(liveGen()),
+  (j) => {
     clearTimeout(genTimer)
-    pendingGen.value = true
+    pendingGen.value = j !== sentGen
+    if (j === sentGen) return
     genTimer = window.setTimeout(() => {
-      player.setGen(clone(state.gen))
+      sentGen = j
+      player.setGen(liveGen())
       pendingGen.value = false
       refresh()
     }, 700)
   },
-  { deep: true },
 )
+/** 👎 on the playing song: re-plan with the new taste right away and skip it */
+function onRated(v: number) {
+  if (v !== -1) return
+  clearTimeout(genTimer)
+  pendingGen.value = false
+  sentGen = JSON.stringify(liveGen())
+  player.setGen(liveGen())
+  player.skip()
+}
 
 function toggleStyle(id: StyleId) {
   const on = state.gen.styles.includes(id)
@@ -280,6 +294,7 @@ onBeforeUnmount(() => {
             :title="ui.pinned ? 'Stop making variations (L)' : 'Keep the instruments and groove of this song, write new music with them (L)'"
             @click="likeThis"
           >{{ ui.pinned ? '♥ unpin' : '♡ more like this' }}</button>
+          <Thumbs v-if="plan" :plan="plan" @rated="onRated" />
           <button
             class="btn ghost"
             :class="{ on: sleepAt }"
@@ -296,6 +311,8 @@ onBeforeUnmount(() => {
         <p v-if="ui.error" class="err">{{ ui.error }}</p>
       </div>
     </section>
+
+    <ScenePanel />
 
     <div class="grid">
       <section class="panel">
@@ -385,6 +402,7 @@ onBeforeUnmount(() => {
               <span class="dot" :style="{ background: `hsl(${p.hue} 80% 65%)` }"></span>
               <span class="ht">{{ p.title }}</span>
               <span class="hm">{{ p.styleName }} · {{ fmt(p.musicLen) }}</span>
+              <Thumbs class="th" :plan="p" small />
               <button class="btn small ghost" :disabled="typeof songDl[p.index] === 'number'" @click="downloadSong(p)">
                 {{ typeof songDl[p.index] === 'number' ? Math.round((songDl[p.index] as number) * 100) + '%' : songDl[p.index] === 'done' ? '✓ saved' : '⤓ save' }}
               </button>
@@ -673,7 +691,7 @@ main {
 }
 .history li {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   grid-template-rows: auto auto;
   column-gap: 0.6rem;
   align-items: center;
@@ -695,9 +713,13 @@ main {
   font-size: 0.76rem;
   color: var(--mute);
 }
-.history button {
+.history .th {
   grid-row: 1 / span 2;
   grid-column: 3;
+}
+.history button {
+  grid-row: 1 / span 2;
+  grid-column: 4;
 }
 footer {
   max-width: 1320px;
