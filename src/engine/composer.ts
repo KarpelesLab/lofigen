@@ -136,7 +136,11 @@ export function compose(plan: SongPlan): Score {
       const lock = final && sec.type === 'outro' && (plan.ending === 'ring' || plan.ending === 'fade')
       if (lock) {
         deg = 0
-        q = plan.mode === 'major' || plan.mode === 'lydian' || plan.mode === 'mixolydian' ? (plan.complexity > 0.4 ? 'maj9' : 'maj7') : 'm9'
+        q =
+          plan.mode === 'hirajoshi' ? 'kmadd9' // stay inside the pentatonic scales
+          : plan.mode === 'yo' ? 'sus2'
+          : plan.mode === 'major' || plan.mode === 'lydian' || plan.mode === 'mixolydian' ? (plan.complexity > 0.4 ? 'maj9' : 'maj7')
+          : 'm9'
       }
       harm.push({ root: (key + deg) % 12, q, key, sec: sec.type, k, si, lock })
     }
