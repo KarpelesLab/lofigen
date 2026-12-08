@@ -592,7 +592,8 @@ export function compose(plan: SongPlan): Score {
       // club intros/outros: stripped back (no snare/clap in the first half of the intro)
       const sparse = club && (t === 'intro' || t === 'outro')
       const bare = club && ((t === 'intro' && b.k < b.sec.bars / 2) || (t === 'outro' && b.k >= b.sec.bars / 2))
-      const half = t === 'bridge' && !['jazz', 'bossa', 'onedrop'].includes(plan.drums)
+      // half-time bridge, except for feels that keep (or bring their own) bridge groove
+      const half = t === 'bridge' && !['jazz', 'bossa', 'onedrop', 'zen'].includes(plan.drums)
       const fillBar = b.last && !bars[b.bi + 1]?.final && bars[b.bi + 1]?.sec.type !== 'build' && rd.chance(0.35 + 0.4 * plan.complexity)
       const dropout = b.last && !fillBar && rd.chance(0.25)
       const kicks = dense ? kicksB : kicksA

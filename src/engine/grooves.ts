@@ -56,10 +56,13 @@ export interface DrumCtx<B extends GBar = GBar> extends Common<B> {
   fillBar: boolean
 }
 
-const cache = new WeakMap<Rng, unknown>()
-function once<T>(rng: Rng, make: () => T): T {
-  if (!cache.has(rng)) cache.set(rng, make())
-  return cache.get(rng) as T
+const cache = new WeakMap<Rng, Map<string, unknown>>()
+/** per-song state drawn on first use; `key` separates several states on one Rng */
+function once<T>(rng: Rng, make: () => T, key = ''): T {
+  let m = cache.get(rng)
+  if (!m) cache.set(rng, (m = new Map()))
+  if (!m.has(key)) m.set(key, make())
+  return m.get(key) as T
 }
 
 const GUITARISH = ['cleangtr', 'guitar', 'koto']
@@ -300,6 +303,7 @@ function cityDrums(c: DrumCtx) {
 
 function zenDrums(c: DrumCtx) {
   const { b, sw, rng, put, dense, dropout, fillBar } = c
+  if (b.sec.type === 'bridge') return zenBridge(c)
   const st = once(rng, () => ({
     wood: rng.pick([[3, 6, 11, 14], [2, 7, 10], [6, 11, 14], [3, 10, 13]]),
     kick2: rng.pick([10, 11, 6]),
@@ -316,6 +320,37 @@ function zenDrums(c: DrumCtx) {
     // taiko roll, speeding up into the next section
     const pat = rng.pick([[8, 11, 13, 14, 15], [10, 12, 14, 15], [8, 12, 14, 15]])
     pat.forEach((s, i) => put(at(s), 'perc', 0.4 + (0.5 * i) / pat.length))
+  }
+}
+
+/** koto bridge: the beat drops away to a few woodblocks and slow taiko swells */
+function zenBridge(c: DrumCtx) {
+  const { b, sw, rng, put } = c
+  const st = once(rng, () => ({
+    wood: rng.pick([[6, 14], [3, 10], [6, 11], [2, 10, 13]]),
+    // bars between taiko swells
+    every: rng.pick([2, 4]),
+  }), 'bridge')
+  const at = (s: number) => b.t0 + sw(s / 4)
+  // a deep taiko stroke opens the bridge and every other bar
+  if (b.k % 2 === 0) {
+    put(at(0), 'perc', b.k === 0 ? 0.8 : 0.6)
+    put(at(0) + 0.005, 'kick', b.k === 0 ? 0.55 : 0.4)
+  }
+  // woodblocks, each with a quieter answer a few 16ths later now and then
+  for (const s of st.wood) {
+    if (rng.chance(0.2)) continue
+    put(at(s), 'rim', rng.range(0.3, 0.42))
+    if (s + 3 < 16 && rng.chance(0.3)) put(at(s + 3), 'rim', 0.18)
+  }
+  // swell: soft taiko strokes speeding up and growing into the next downbeat
+  if (b.last || b.k % st.every === st.every - 1) {
+    const steps = b.last ? [4, 7, 9, 11, 12, 13, 14, 15] : [8, 11, 13, 14, 15]
+    steps.forEach((s, i) => {
+      put(at(s), 'perc', 0.15 + (0.55 * (i + 1)) / steps.length)
+      // slightly lower strokes for the body of the swell
+      c.events[c.events.length - 1].rate = 0.92 + (0.08 * i) / steps.length
+    })
   }
 }
 
