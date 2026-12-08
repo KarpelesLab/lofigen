@@ -10,6 +10,11 @@ const DRUM_GAIN: Record<DrumKind, number> = {
   kick: 1, snare: 0.72, rim: 0.45, hat: 0.3, ohat: 0.26, shaker: 0.14, ride: 0.26, brush: 0.35, perc: 0.45,
   crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18, bell: 0.2,
 }
+/** velocity tilt per piece: [corner Hz of the tilt, velocity that plays the sample as is] */
+const DRUM_VEL: Record<Exclude<DrumKind, 'riser'>, [number, number]> = {
+  kick: [900, 0.9], snare: [2500, 0.9], clap: [2000, 0.85], tom: [1500, 0.8], perc: [1500, 0.6], rim: [2000, 0.6], brush: [2500, 0.6],
+  hat: [6000, 0.6], ohat: [5000, 0.6], ride: [5000, 0.6], shaker: [6000, 0.5], crash: [4000, 0.7], bell: [2000, 0.7],
+}
 const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1, crash: -0.35, clap: 0.05, bell: 0.45 }
 
 /** instruments that go through a distortion + cabinet stage on their bus */
@@ -429,32 +434,70 @@ function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
 
 function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuffer {
   const sr = ctx.sampleRate
-  const kit = getKit(plan.kit, sr)
+  const kit = getKit(plan.kit, sr, plan.tone?.drums)
   const buf = ctx.createBuffer(2, ctx.length, sr)
   const L = buf.getChannelData(0)
   const R = buf.getChannelData(1)
-  const rr: Partial<Record<DrumKind, number>> = {}
+  // open hats are choked by the next hat (the foot closes the cymbals)
+  const hatTimes = sc.drums.filter((e) => e.kind === 'hat' || e.kind === 'ohat').map((e) => e.t).sort((a, b) => a - b)
+  const nextHat = (t: number) => {
+    let lo = 0, hi = hatTimes.length
+    while (lo < hi) {
+      const m = (lo + hi) >> 1
+      if (hatTimes[m] <= t + 0.02) lo = m + 1
+      else hi = m
+    }
+    return lo < hatTimes.length ? hatTimes[lo] : Infinity
+  }
+  const count: Partial<Record<DrumKind, number>> = {}
+  const last: Partial<Record<DrumKind, number>> = {}
   for (const e of sc.drums) {
     if (e.kind === 'riser') {
       riser(L, R, e.t, e.d ?? 2, e.v * DRUM_GAIN.riser, sr)
       continue
     }
     const set = kit[e.kind]
-    const i = (rr[e.kind] = (rr[e.kind] ?? 0) + 1)
-    const smp = set[i % set.length]
+    const i = (count[e.kind] = (count[e.kind] ?? 0) + 1)
+    // round robin: a deterministic shuffle that never repeats the previous variant
+    const prev = last[e.kind] ?? 0
+    const r = set.length > 1 ? (prev + 1 + ((Math.imul(i, 0x9e3779b1) >>> 16) % (set.length - 1))) % set.length : 0
+    last[e.kind] = r
+    const smp = set[r]
+    // accented snares blend in the rimshot rendering
+    const w = e.kind === 'snare' ? Math.min(1, Math.max(0, (e.v - 0.84) / 0.16)) * 0.7 : 0
+    const hard = w > 0 ? kit.snareHard[r % kit.snareHard.length] : smp
     const rate = e.rate ?? 1 + (((i * 7919) % 13) - 6) * 0.003
     const p = DRUM_PAN[e.kind] ?? 0
     const gain = e.v * DRUM_GAIN[e.kind]
     const gl = gain * Math.cos(((p + 1) * Math.PI) / 4) * Math.SQRT2
     const gr = gain * Math.sin(((p + 1) * Math.PI) / 4) * Math.SQRT2
+    // velocity tilt: soft hits lose top end and attack, hard ones gain some
+    const [fc, vref] = DRUM_VEL[e.kind]
+    const bright = Math.min(1.25, Math.max(0.3, (e.v / vref) ** 0.8))
+    const a = 1 - Math.exp((-2 * Math.PI * fc) / sr)
+    let lp = 0
     const start = e.t * sr
     const s0 = Math.ceil(start)
-    const n = Math.floor((smp.length - 1) / rate)
+    let n = Math.floor((Math.min(smp.length, hard.length) - 1) / rate)
+    let fade = 0
+    if (e.kind === 'ohat') {
+      const c = Math.floor((nextHat(e.t) - e.t) * sr)
+      if (c < n) {
+        const nn = Math.min(n, c + Math.floor(0.012 * sr))
+        fade = nn - Math.max(0, c)
+        n = nn
+      }
+    }
+    const fadeAt = n - fade
     for (let k = 0; k < n && s0 + k < L.length; k++) {
       const pos = (s0 + k - start) * rate
       const j = Math.floor(pos)
       const fr = pos - j
-      const v = smp[j] * (1 - fr) + smp[j + 1] * fr
+      let v = smp[j] * (1 - fr) + smp[j + 1] * fr
+      if (w > 0) v += w * (hard[j] * (1 - fr) + hard[j + 1] * fr - v)
+      lp += a * (v - lp)
+      v = lp + bright * (v - lp)
+      if (k >= fadeAt) v *= (n - k) / fade
       L[s0 + k] += v * gl
       R[s0 + k] += v * gr
     }
