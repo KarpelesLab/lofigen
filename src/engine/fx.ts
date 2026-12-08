@@ -285,10 +285,131 @@ const XF = 0.006
 export type JamFilter = 'kill' | 'riser' | 'fall' | 'breakdown'
 export type JamStage = 'filter' | 'repeat' | 'tape'
 
+// ---- cancelAndHoldAtTime fallback (Firefox) ----
+// Without the native method, cancelScheduledValues(t) also drops a ramp that
+// is still running at t, so a replaced sweep would step. We record what we
+// schedule on the jam params and work out the value at t ourselves.
+
+const nativeHold = () => typeof AudioParam !== 'undefined' && typeof AudioParam.prototype.cancelAndHoldAtTime === 'function'
+
+/** one automation event, as scheduled (ramps carry their end time) */
+export type AutoEvent =
+  | { k: 'set' | 'lin' | 'exp'; t: number; v: number }
+  | { k: 'target'; t: number; v: number; tau: number }
+  | { k: 'curve'; t: number; d: number; c: Float32Array }
+
+interface Shadow {
+  ctx: BaseAudioContext
+  /** value before the first event */
+  init: number
+  evs: AutoEvent[]
+}
+
+const shadows = new WeakMap<AudioParam, Shadow>()
+
+/** value of an automation timeline at time t (Web Audio spec semantics) */
+export function automationValue(init: number, evs: readonly AutoEvent[], t: number): number {
+  // v0 / t0: value and time where the previous event left off; prev: that event
+  let v0 = init
+  let t0 = 0
+  let prev: AutoEvent | null = null
+  const seg = (x: number) => (prev?.k === 'target' ? prev.v + (v0 - prev.v) * Math.exp(-(x - t0) / prev.tau) : v0)
+  for (const e of evs) {
+    if (e.k === 'lin' || e.k === 'exp') {
+      if (t < e.t) {
+        const f = e.t > t0 ? Math.max(0, (t - t0) / (e.t - t0)) : 1
+        if (e.k === 'lin') return v0 + (e.v - v0) * f
+        return v0 * e.v > 0 ? v0 * Math.pow(e.v / v0, f) : v0
+      }
+      v0 = e.v
+      t0 = e.t
+      prev = e
+      continue
+    }
+    if (t < e.t) return seg(t)
+    const at = seg(e.t)
+    if (e.k === 'curve') {
+      const n = e.c.length
+      if (t < e.t + e.d && n > 1) {
+        const x = Math.max(0, ((t - e.t) / e.d) * (n - 1))
+        const i = Math.min(n - 2, Math.floor(x))
+        return e.c[i] + (e.c[i + 1] - e.c[i]) * (x - i)
+      }
+      v0 = n ? e.c[n - 1] : at
+      t0 = e.t + e.d
+      prev = { k: 'set', t: t0, v: v0 }
+      continue
+    }
+    v0 = e.k === 'set' ? e.v : at
+    t0 = e.t
+    prev = e
+  }
+  return seg(t)
+}
+
+/**
+ * Record a param's automation so hold() can tell its value at any time on
+ * browsers without cancelAndHoldAtTime. Call before scheduling anything on it;
+ * `force` tracks even when the native method exists (tests).
+ */
+export function trackParam(ctx: BaseAudioContext, p: AudioParam, force = false) {
+  if ((nativeHold() && !force) || shadows.has(p)) return
+  const sh: Shadow = { ctx, init: p.value, evs: [] }
+  shadows.set(p, sh)
+  const add = (e: AutoEvent) => {
+    // keep the list sorted; same-time events go after the ones already there
+    let i = sh.evs.length
+    while (i > 0 && sh.evs[i - 1].t > e.t) i--
+    sh.evs.splice(i, 0, e)
+    // a set in the past pins everything after it: forget what came before
+    const now = sh.ctx.currentTime
+    let j = -1
+    for (let k = 0; k < sh.evs.length && sh.evs[k].t <= now; k++) if (sh.evs[k].k === 'set') j = k
+    if (j > 0) sh.evs.splice(0, j)
+  }
+  const o = {
+    set: p.setValueAtTime.bind(p),
+    lin: p.linearRampToValueAtTime.bind(p),
+    exp: p.exponentialRampToValueAtTime.bind(p),
+    target: p.setTargetAtTime.bind(p),
+    curve: p.setValueCurveAtTime.bind(p),
+    cancel: p.cancelScheduledValues.bind(p),
+  }
+  p.setValueAtTime = (v, t) => (add({ k: 'set', t, v }), o.set(v, t))
+  p.linearRampToValueAtTime = (v, t) => (add({ k: 'lin', t, v }), o.lin(v, t))
+  p.exponentialRampToValueAtTime = (v, t) => (add({ k: 'exp', t, v }), o.exp(v, t))
+  p.setTargetAtTime = (v, t, tau) => (add({ k: 'target', t, v, tau }), o.target(v, t, tau))
+  p.setValueCurveAtTime = (c, t, d) => (add({ k: 'curve', t, d, c: Float32Array.from(c) }), o.curve(c, t, d))
+  p.cancelScheduledValues = (t) => {
+    // events at or after t go, and so does a curve still running at t
+    sh.evs = sh.evs.filter((e) => e.t < t && !(e.k === 'curve' && e.t + e.d > t))
+    return o.cancel(t)
+  }
+}
+
 /** keep the value the param has at t, drop everything scheduled after it */
-function hold(p: AudioParam, t: number) {
-  if (typeof p.cancelAndHoldAtTime === 'function') p.cancelAndHoldAtTime(t)
-  else p.cancelScheduledValues(t)
+export function hold(p: AudioParam, t: number, emulate = false) {
+  if (!emulate && typeof p.cancelAndHoldAtTime === 'function') return void p.cancelAndHoldAtTime(t)
+  const sh = shadows.get(p)
+  if (!sh) return void p.cancelScheduledValues(t)
+  const v = automationValue(sh.init, sh.evs, t)
+  const curve = sh.evs.find((e) => e.k === 'curve' && e.t < t && e.t + e.d > t)
+  if (curve) {
+    // a curve can't be cut short in place: replace what is left of it up to t
+    const from = Math.max(sh.ctx.currentTime, curve.t)
+    const n = 32
+    const part = Float32Array.from({ length: n }, (_, i) => automationValue(sh.init, sh.evs, from + ((t - from) * i) / (n - 1)))
+    p.cancelScheduledValues(curve.t)
+    if (t - from > 0.001) p.setValueCurveAtTime(part, from, t - from)
+    else p.setValueAtTime(v, t)
+    return
+  }
+  // the first event after t is a ramp that is running at t: end it there, same shape
+  const ramp = sh.evs.find((e) => e.t > t)
+  p.cancelScheduledValues(t)
+  if (ramp?.k === 'lin') p.linearRampToValueAtTime(v, t)
+  else if (ramp?.k === 'exp' && v * ramp.v > 0) p.exponentialRampToValueAtTime(v, t)
+  else p.setValueAtTime(v, t)
 }
 
 class Stage {
@@ -312,6 +433,8 @@ class Stage {
     this.wet.gain.value = 0
     this.input.connect(this.dry).connect(this.output)
     tail.connect(this.wet).connect(this.output)
+    trackParam(ctx, this.dry.gain)
+    trackParam(ctx, this.wet.gain)
   }
 
   /** feed the wet branch (before scheduling: a beat repeat needs some history) */
@@ -419,6 +542,7 @@ export class Jam {
     this.filt.output.connect(this.rep.input)
     this.rep.output.connect(this.tape.input)
     this.tape.output.connect(dst)
+    for (const p of [...this.filtParams, this.repIn.gain, this.repFb.gain, this.repDelay.delayTime, this.tapeDelay.delayTime]) trackParam(ctx, p)
   }
 
   /** start feeding a stage now (call ahead of time for a beat repeat) */

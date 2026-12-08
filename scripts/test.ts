@@ -216,5 +216,20 @@ await test('windowed stem rendering (Node) matches a single-context render', asy
   }
 })
 
+await test('jam hold fallback: automation value tracks ramps, targets and curves', async () => {
+  const { automationValue } = await import('../src/engine/fx')
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6 * Math.max(1, Math.abs(b)), `${a} vs ${b}`)
+  // exponential sweep 20 kHz -> 200 Hz over 0.1..1.5 s: geometric midpoint at 0.8 s
+  near(automationValue(1, [{ k: 'set', t: 0.1, v: 20000 }, { k: 'exp', t: 1.5, v: 200 }], 0.8), 2000)
+  near(automationValue(1, [{ k: 'set', t: 0.1, v: 0 }, { k: 'lin', t: 1.1, v: 1 }], 0.35), 0.25)
+  near(automationValue(0, [{ k: 'lin', t: 1, v: 1 }], 0.5), 0.5)
+  near(automationValue(5, [{ k: 'target', t: 0.2, v: 0, tau: 0.3 }], 0.5), 5 * Math.exp(-1))
+  near(automationValue(5, [{ k: 'target', t: 0.2, v: 0, tau: 0.3 }, { k: 'set', t: 0.6, v: 2 }], 0.7), 2)
+  const c = { k: 'curve' as const, t: 0.2, d: 1, c: Float32Array.from([0, 1, 4, 9]) }
+  near(automationValue(0, [c], 0.2 + 0.5 / 3), 0.5)
+  near(automationValue(0, [c], 2), 9)
+  near(automationValue(7, [c], 0.1), 7)
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)
