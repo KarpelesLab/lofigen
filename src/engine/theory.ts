@@ -65,7 +65,7 @@ export const PENTATONIC: Record<ModeId, number[]> = {
   yo: [0, 2, 5, 7, 9],
 }
 
-export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa' | 'rock' | 'techno' | 'funk' | 'dub' | 'chip' | 'citypop' | 'koto' | 'amapiano'
+export type ProgFlavor = 'chill' | 'jazz' | 'neosoul' | 'simple' | 'dreamy' | 'bossa' | 'rock' | 'techno' | 'funk' | 'dub' | 'chip' | 'citypop' | 'koto' | 'amapiano' | 'afrobeat'
 
 interface ProgEntry {
   mode: ModeId
@@ -164,6 +164,15 @@ const PROGS: ProgEntry[] = [
   { mode: 'dorian', flavors: ['amapiano'], chords: [[0, 'm11'], [2, 'm7'], [3, 'maj9'], [2, 'm7']] },
   { mode: 'major', flavors: ['amapiano'], chords: [[0, 'maj9'], [9, 'm9'], [2, 'm9'], [7, '13']] },
   { mode: 'major', flavors: ['amapiano'], chords: [[5, 'maj9'], [4, 'm7'], [2, 'm9'], [0, '6/9']] },
+  // ---- afrobeat (long one- and two-chord vamps: i7 - IV9, i - bVII)
+  { mode: 'dorian', flavors: ['afrobeat'], chords: [[0, 'm7'], [0, 'm7'], [0, 'm7'], [5, '9']] },
+  { mode: 'dorian', flavors: ['afrobeat'], chords: [[0, 'm9'], [5, '9'], [0, 'm9'], [5, '9']] },
+  { mode: 'dorian', flavors: ['afrobeat'], chords: [[0, 'm7'], [0, 'm7'], [5, '7'], [5, '7']] },
+  { mode: 'dorian', flavors: ['afrobeat'], chords: [[0, 'm11'], [0, 'm11'], [10, 'maj'], [5, '9']] },
+  { mode: 'minor', flavors: ['afrobeat'], chords: [[0, 'm7'], [10, 'maj'], [0, 'm7'], [10, 'maj']] },
+  { mode: 'minor', flavors: ['afrobeat'], chords: [[0, 'm7'], [0, 'm7'], [8, 'maj7'], [10, '7sus']] },
+  { mode: 'mixolydian', flavors: ['afrobeat'], chords: [[0, '7'], [0, '7'], [10, 'maj'], [0, '7']] },
+  { mode: 'mixolydian', flavors: ['afrobeat'], chords: [[0, '9'], [5, 'maj'], [0, '9'], [10, 'maj']] },
 ]
 
 export function pickProgression(rng: Rng, flavors: ProgFlavor[], mode: ModeId | null, complexity: number): { mode: ModeId; chords: Chord[] } {
@@ -221,6 +230,8 @@ const FLAVOR_COLOR: Record<ProgFlavor, HarmColor> = {
   // pentatonic koto harmony must stay inside its scale
   koto: NO_COLOR,
   amapiano: NO_COLOR,
+  // one- and two-chord vamps
+  afrobeat: NO_COLOR,
 }
 
 /** How adventurous the harmony may get for a style (club forms stay static). */

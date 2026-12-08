@@ -186,6 +186,7 @@ const DAYPART_STYLE: Record<StyleId, [number, number, number, number]> = {
   citypop: [1.2, 1.3, 1.3, 0.6],
   koto: [1.1, 1, 1, 1.3],
   amapiano: [0.6, 1, 1.4, 0.7],
+  afrobeat: [1.3, 1.4, 1.2, 0.45],
 }
 
 /** blend of the two dayparts around `hour` (cyclic, linear in between) */
@@ -352,7 +353,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   else if (bass === 'reese' && form === 'club') bassline = 'reese'
   else if (bassline === 'acid') bassline = 'offbeat'
   const dbl = st.doubles?.filter(([k]) => k !== keys) ?? []
-  const keys2 = dbl.length && rng.chance(0.35) ? rng.weighted(tasteInst(dbl, gen)) : null
+  const keys2 = dbl.length && rng.chance(st.doubleChance ?? 0.35) ? rng.weighted(tasteInst(dbl, gen)) : null
   const tr = rng.fork('tone')
 
   const crush = rng.chance(st.crushChance) ? rng.range(0.25, 0.75) : 0

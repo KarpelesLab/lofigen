@@ -3,7 +3,7 @@ import type { Chord, ModeId, ProgFlavor } from './theory'
 export type KeysInst =
   | 'rhodes' | 'wurli' | 'piano' | 'guitar' | 'vibes' | 'musicbox' | 'synthkeys'
   | 'distguitar' | 'organ' | 'clav' | 'stab' | 'pluck' | 'chip' | 'harp' | 'marimba'
-  | 'epiano' | 'cleangtr' | 'koto'
+  | 'epiano' | 'cleangtr' | 'koto' | 'mutegtr' | 'horns'
 export type LeadInst =
   | 'flute' | 'bell' | 'softsaw' | 'whistle' | 'vibes' | 'musicbox' | 'guitar' | 'none'
   | 'distlead' | 'supersaw' | 'brass' | 'pluck' | 'melodica' | 'chiplead' | 'marimba' | 'kalimba' | 'sax' | 'vox'
@@ -13,17 +13,17 @@ export type PadInst = 'warm' | 'strings' | 'choir' | 'none'
 export type DrumFeel =
   | 'boombap' | 'chillhop' | 'jazz' | 'bossa' | 'halftime' | 'ambient' | 'none'
   | 'rock' | 'fourfloor' | 'house' | 'breakbeat' | 'funk' | 'disco' | 'onedrop' | 'outrun'
-  | 'citypop' | 'zen' | 'amapiano'
-export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909' | 'break' | 'chip' | 'linn' | 'wood' | 'deep'
-export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16' | 'citypop' | 'koto' | 'amapiano'
-export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub' | 'citypop' | 'koto' | 'logdrum'
+  | 'citypop' | 'zen' | 'amapiano' | 'afrobeat'
+export type KitId = 'dusty' | 'soft' | 'jazz' | '808' | 'tight' | 'rock' | '909' | 'break' | 'chip' | 'linn' | 'wood' | 'deep' | 'afro'
+export type CompStyle = 'stabs' | 'sustain' | 'push' | 'arp' | 'strum' | 'bossa' | 'power' | 'offbeat' | 'stab16' | 'scratch' | 'arp16' | 'citypop' | 'koto' | 'amapiano' | 'afrobeat'
+export type BassLine = 'root' | 'walk' | 'bossa' | 'long' | 'syncop' | 'eighths' | 'octave' | 'offbeat' | 'acid' | 'reese' | 'funk' | 'dub' | 'citypop' | 'koto' | 'logdrum' | 'afrobeat'
 export type SectionType = 'intro' | 'A' | 'B' | 'break' | 'bridge' | 'build' | 'outro'
 export type Ending = 'ring' | 'fade' | 'tapestop' | 'mix'
 
 export type StyleId =
   | 'chillhop' | 'jazz' | 'sleepy' | 'boombap' | 'bossa' | 'dusk' | 'rainy'
   | 'indie' | 'techno' | 'house' | 'dnb' | 'outrun' | 'funk' | 'dub' | 'chip'
-  | 'citypop' | 'koto' | 'amapiano'
+  | 'citypop' | 'koto' | 'amapiano' | 'afrobeat'
 
 export type SongForm = 'song' | 'club'
 
@@ -59,8 +59,10 @@ export interface StyleDef {
   form?: SongForm
   /** echo send on the chord instrument */
   keysEcho?: number
-  /** chance of doubling the chords with a second instrument */
+  /** second chord instrument candidates (weights) */
   doubles?: [KeysInst, number][]
+  /** chance that a song gets the second chord instrument (default 0.35) */
+  doubleChance?: number
   extras?: LeadInst[]
   /** styles that make a good neighbour in a themed playlist */
   neighbors: StyleId[]

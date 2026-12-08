@@ -309,6 +309,30 @@ const PATTERNS: Record<StyleId, Pattern> = {
           g.stroke()
         }
   },
+  afrobeat(g, r, rng) {
+    // kente weave: checkerboard of horizontal / vertical stripe blocks, with a zigzag band
+    const s = r * rng.range(0.24, 0.32)
+    const lines = rng.int(3, 4)
+    for (let row = 0; row * s < 2 * r; row++)
+      for (let col = 0; col * s < 2 * r; col++) {
+        const gx = -r + col * s
+        const gy = -r + row * s
+        const across = (row + col) % 2 === 0
+        g.fillStyle = across ? INK(0.2) : LIGHT(0.16)
+        for (let k = 0; k < lines; k++) {
+          const o = ((k + 0.25) / lines) * s
+          if (across) g.fillRect(gx, gy + o, s * 0.96, (s / lines) * 0.45)
+          else g.fillRect(gx + o, gy, (s / lines) * 0.45, s * 0.96)
+        }
+      }
+    g.strokeStyle = LIGHT(0.4)
+    g.lineWidth = r * 0.035
+    const y0 = r * rng.range(-0.3, 0.3)
+    const z = r * 0.09
+    g.beginPath()
+    for (let x = -r, up = 0; x <= r + z; x += z, up ^= 1) g.lineTo(x, y0 + (up ? -z : z) * 0.7)
+    g.stroke()
+  },
   amapiano(g, r, rng) {
     // concentric log-drum pulses and a dotted shaker ring
     const n = rng.int(4, 7)

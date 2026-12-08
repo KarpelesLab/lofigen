@@ -25,7 +25,7 @@ export interface NoteEv {
   acc?: boolean
 }
 
-export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'shaker' | 'ride' | 'brush' | 'perc' | 'crash' | 'clap' | 'tom' | 'riser'
+export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'shaker' | 'ride' | 'brush' | 'perc' | 'crash' | 'clap' | 'tom' | 'riser' | 'bell'
 
 export interface DrumEv {
   t: number

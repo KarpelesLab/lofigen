@@ -74,6 +74,8 @@ export interface Kit {
   crash: Buf[]
   clap: Buf[]
   tom: Buf[]
+  /** cowbell / agogo; play it at a lower rate for the low bell */
+  bell: Buf[]
 }
 
 interface KitParams {
@@ -88,6 +90,8 @@ interface KitParams {
   shakerLen?: number
   /** tom pitch (Hz) */
   tomF?: number
+  /** what the 'bell' slot holds: an 808-ish cowbell (default) or a ringing agogo */
+  bell?: 'cow' | 'agogo'
 }
 
 const KITS: Record<KitId, KitParams> = {
@@ -106,6 +110,9 @@ const KITS: Record<KitId, KitParams> = {
   wood: { kick: { f0: 64, sweep: 40, tau: 0.03, decay: 0.38, drive: 1.15, click: 0.12, len: 0.9 }, snare: 'soft', hatDecay: 0.014, hatTone: 8500, rim: 'wood', perc: 'taiko', shakerLen: 0.12, tomF: 80 },
   // amapiano: deep round kick, wide clap, long swishy shakers, slapped congas
   deep: { kick: { f0: 47, sweep: 75, tau: 0.03, decay: 0.32, drive: 1.35, click: 0.08, len: 0.6 }, snare: 'clap', hatDecay: 0.016, hatTone: 9000, perc: 'slap', shakerLen: 0.13, tomF: 120 },
+  // afrobeat: dry, small kick, open acoustic snare, crisp hats, gritty shekere,
+  // slapped congas and an agogo bell
+  afro: { kick: { f0: 60, sweep: 85, tau: 0.022, decay: 0.13, drive: 1.5, click: 0.18, len: 0.32 }, snare: 'acoustic', hatDecay: 0.018, hatTone: 7800, perc: 'slap', shakerLen: 0.1, tomF: 105, bell: 'agogo' },
 }
 
 function makeKick(rng: Rng, sr: number, p: KitParams['kick']): Buf {
@@ -268,6 +275,32 @@ function makeWoodblock(rng: Rng, sr: number): Buf {
   return edges(normalize(y, 0.85), sr, 0.3)
 }
 
+function makeBell(rng: Rng, sr: number, kind: KitParams['bell'] = 'cow'): Buf {
+  // cowbell: two detuned square tones through a band pass; agogo: a brighter,
+  // longer-ringing pair of inharmonic modes with a stick tick
+  const agogo = kind === 'agogo'
+  const n = Math.floor((agogo ? 0.3 : 0.22) * sr)
+  const f = agogo ? rng.range(900, 960) : rng.range(540, 560)
+  const r2 = agogo ? 2.76 : 1.48
+  const nz = filt(noise(rng, n), 'bp', 4000, 1.2, sr)
+  const y = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    if (agogo) {
+      y[i] = (Math.sin(2 * Math.PI * f * t) + 0.35 * Math.sin(2 * Math.PI * f * r2 * t) * Math.exp(-t / 0.03)) * Math.exp(-t / 0.09)
+    } else {
+      const sq = (fr: number) => ((fr * t) % 1 < 0.5 ? 1 : -1)
+      y[i] = (sq(f) + 0.8 * sq(f * r2)) * (0.6 * Math.exp(-t / 0.012) + 0.4 * Math.exp(-t / 0.07))
+    }
+    y[i] += 0.25 * nz[i] * Math.exp(-t / 0.002)
+  }
+  if (!agogo) {
+    filt(y, 'bp', 900, 0.9, sr)
+    filt(y, 'hp', 350, 0.7, sr)
+  }
+  return edges(normalize(y, 0.8), sr, 0.3)
+}
+
 function makeCrash(rng: Rng, sr: number): Buf {
   const n = Math.floor(2.4 * sr)
   const mt = metallic(rng, sr, n, 470)
@@ -329,6 +362,8 @@ export function getKit(id: KitId, sr: number): Kit {
     crash: rr(() => makeCrash(rng, sr), 2),
     clap: rr(() => makeClap(rng, sr), 3),
     tom: rr(() => makeTom(rng, sr, id === 'chip', p.tomF), 1),
+    // drawn last so adding it did not change the other samples of older kits
+    bell: rr(() => makeBell(rng, sr, p.bell), 2),
   }
   if (id === 'chip') for (const k of Object.keys(kit) as (keyof Kit)[]) kit[k] = kit[k].map((b) => bitify(b, k === 'kick' ? 6 : 4))
   kitCache.set(ck, kit)

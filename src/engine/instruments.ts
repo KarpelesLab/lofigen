@@ -733,6 +733,52 @@ export class Instruments {
         amp.connect(out)
         break
       }
+      // ---- afrobeat voices
+      case 'mutegtr': {
+        // single-coil played with the palm resting on the bridge: a dry, nasal
+        // plucked string that is choked within a tenth of a second (longer notes ring a bit)
+        const buf = this.buf(`kse${m}`, ksPluck(m, this.sr, 'electric'))
+        const src = ctx.createBufferSource()
+        src.buffer = buf
+        const amp = this.gain(0)
+        const off = Math.max(t + d, t + 0.03)
+        const choke = (d > 0.25 ? 0.16 : 0.05) * dk + 0.02
+        amp.gain.setValueAtTime(0, t)
+        amp.gain.linearRampToValueAtTime(v * 1.2, t + 0.002)
+        amp.gain.setTargetAtTime(0, t + 0.004, choke)
+        amp.gain.setTargetAtTime(0, off, 0.02)
+        const hp = this.filter('highpass', 220, 0.7)
+        const mid = this.filter('peaking', 1100 + 500 * T.character, 1.4)
+        mid.gain.value = 5
+        const lp = this.filter('lowpass', (2600 + 1800 * T.bright) * Math.min(1, 0.6 + v), 0.9)
+        const end = Math.min(off + 0.12, t + choke * 6 + 0.05, t + buf.duration)
+        src.connect(hp).connect(mid).connect(lp).connect(amp).connect(out)
+        src.start(t)
+        src.stop(end)
+        this.curEnd = Math.max(this.curEnd, end + 0.02)
+        break
+      }
+      case 'horns': {
+        // small horn section (trumpet + tenor): each player scoops up into the
+        // note, the filter opens with the breath and settles; short notes are stabs
+        const amp = this.gain(0)
+        const stop = this.env(amp.gain, t, d, { a: 0.014, peak: v * 0.3, tau: 0.25, sus: 0.7, rel: 0.07 })
+        const lp = this.filter('lowpass', f * 1.5, 1.1)
+        lp.frequency.setValueAtTime(f * 1.5, t)
+        lp.frequency.linearRampToValueAtTime(Math.min(f * (4 + 3 * T.bright) * (0.75 + 0.4 * v), 9000), t + 0.03)
+        lp.frequency.setTargetAtTime(f * (2.2 + 1.6 * T.bright), t + 0.03, 0.15)
+        const tpt = this.osc('sawtooth', f, t, stop, -dt * 0.4)
+        const ten = this.osc('sawtooth', f, t, stop, dt * 0.4)
+        for (const [o, c] of [[tpt, -dt * 0.4], [ten, dt * 0.4]] as const) {
+          o.detune.setValueAtTime(c - 35, t)
+          o.detune.setTargetAtTime(c, t, 0.018)
+        }
+        tpt.connect(lp)
+        ten.connect(this.gain(0.8)).connect(lp)
+        this.osc('square', f / 2, t, stop).connect(this.gain(0.18)).connect(lp)
+        lp.connect(amp).connect(out)
+        break
+      }
       case 'pad:none':
       case 'none':
         break
