@@ -63,6 +63,10 @@ const LEAD = 0.05
 const TAP = 0.35
 /** while the page is hidden, keep at least this much audio queued (timers get throttled) */
 const HIDDEN_AHEAD = 240
+/** never hold more than this much not-yet-played audio (~350 kB/s of float stereo) */
+const MAX_AHEAD = 360
+/** a skip to an already rendered song: the new one starts this soon, over a quick fade */
+const SKIP_LEAD = 0.08
 
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
@@ -81,6 +85,8 @@ export class LivePlayer {
   private gen: GenSettings
   private fx: FxSettings
   private version = 0
+  /** bumped by taste changes: they never discard rendered songs */
+  private tasteVersion = 0
   private index = 0
   private queue: Scheduled[] = []
   private busy = false
@@ -238,18 +244,22 @@ export class LivePlayer {
     if (!ctx || this.state === 'stopped') return
     const now = ctx.currentTime
     const cur = this.current()
+    const up = this.queue.filter((q) => q.start > now)
+    // the next song is ready: cut over almost at once; otherwise fade out while it renders
+    const ready = up.length > 0 && up[0].version === this.version
+    const at = now + (ready ? SKIP_LEAD : 0.9)
     if (cur) {
-      cur.gain.gain.setTargetAtTime(0, now, 0.25)
+      cur.gain.gain.cancelScheduledValues(now)
+      cur.gain.gain.setTargetAtTime(0, now + (ready ? SKIP_LEAD * 0.5 : 0), ready ? 0.06 : 0.25)
       try {
-        cur.src.stop(now + 1.5)
+        cur.src.stop(now + (ready ? 0.6 : 1.5))
       } catch {
         /* ignore */
       }
-      cur.nextAt = now + 0.9
+      cur.nextAt = at
       cur.skipped = true
     }
     // pull the upcoming songs forward (or drop them if they were rendered with old settings)
-    const up = this.queue.filter((q) => q.start > now)
     let prev: Scheduled | null = null
     let stale = false
     for (const q of up) {
@@ -262,13 +272,13 @@ export class LivePlayer {
       // once one song is stale, everything after it has to be re-planned too
       stale ||= q.version !== this.version
       if (!stale) {
-        prev = this.schedule(q.plan, q.buffer, prev ? nextStart(prev.start, prev.plan, q.plan) : now + 0.9, q.version)
+        prev = this.schedule(q.plan, q.buffer, prev ? nextStart(prev.start, prev.plan, q.plan) : at, q.version)
       } else {
         this.index = Math.min(this.index, q.plan.index)
         this.history = this.history.filter((h) => h !== q.plan)
       }
     }
-    if (!prev) this.skipTo = now + 0.9
+    if (!prev) this.skipTo = at
     if (this.state === 'paused') {
       this.state = 'playing'
       this.route?.start()
@@ -288,6 +298,15 @@ export class LivePlayer {
     this.pinned = plan
     this.setGen(this.gen)
     this.changed()
+  }
+
+  /**
+   * taste / time-of-day drift changed: it applies from the next song that isn't
+   * rendered yet. Rendered songs are kept, so a 👎 can skip to one at once.
+   */
+  setTaste(gen: GenSettings) {
+    this.gen = gen
+    this.tasteVersion++
   }
 
   /** new generation settings: songs that haven't started yet get re-rendered */
@@ -340,13 +359,17 @@ export class LivePlayer {
     const gain = ctx.createGain()
     src.connect(gain).connect(this.master!.input)
     src.start(start)
+    this.master!.setTempo(plan.bpm, start)
+    const item: Scheduled = { plan, buffer, src, gain, start, nextAt: start + plan.musicLen + GAP, version }
     src.onended = () => {
+      // let go of the audio right away (a skipped song would otherwise linger)
+      src.disconnect()
       gain.disconnect()
+      const i = this.queue.indexOf(item)
+      if (i >= 0) this.queue.splice(i, 1)
       this.pump()
       this.changed()
     }
-    this.master!.setTempo(plan.bpm, start)
-    const item: Scheduled = { plan, buffer, src, gain, start, nextAt: start + plan.musicLen + GAP, version }
     this.queue.push(item)
     if (!this.history.includes(plan)) this.history.push(plan)
     if (this.history.length > 50) this.history.shift()
@@ -355,13 +378,22 @@ export class LivePlayer {
     return item
   }
 
+  /** seconds of rendered audio still to play */
+  private ahead(now: number) {
+    const last = this.queue[this.queue.length - 1]
+    return last ? Math.max(0, last.start + last.buffer.duration - now) : 0
+  }
+
   /** is enough audio queued? One song ahead normally; while hidden, minutes of it */
   private enoughQueued(now: number) {
-    const upcoming = this.queue.filter((q) => q.start > now)
-    if (!upcoming.length) return false
-    if (!hidden() || upcoming.length >= 2) return true
-    const last = upcoming[upcoming.length - 1]
-    return last.start + last.plan.musicLen > now + HIDDEN_AHEAD
+    if (!this.queue.some((q) => q.start > now)) return false
+    return !hidden() || this.ahead(now) >= HIDDEN_AHEAD
+  }
+
+  /** would rendering this song hold too much audio in memory? (always allow one song ahead) */
+  private tooMuch(now: number, plan: SongPlan) {
+    if (!this.queue.some((q) => q.start > now)) return false
+    return this.ahead(now) + plan.musicLen + GAP > MAX_AHEAD
   }
 
   private async pump() {
@@ -376,14 +408,18 @@ export class LivePlayer {
         const last = this.queue[this.queue.length - 1]
         const prevPlan = last?.plan ?? this.history[this.history.length - 1]
         const version = this.version
+        const taste = this.tasteVersion
         const plan = this.pinned
           ? planSong(this.seed, this.index, this.gen, { template: this.pinned, prev: prevPlan })
           : planSong(this.seed, this.index, this.gen, { prev: prevPlan })
+        if (this.tooMuch(now, plan)) break
         const t0 = performance.now()
         const { buffer } = await renderSong(plan, ctx.sampleRate)
         console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms${hidden() ? ' (hidden)' : ''}`)
         if ((this.state as PlayerState) === 'stopped') break
         if (version !== this.version) continue // settings changed while rendering
+        // taste changed while rendering: re-plan, unless this song is needed soon
+        if (taste !== this.tasteVersion && this.ahead(ctx.currentTime) > 20) continue
         this.index = plan.index + 1
         const n2 = ctx.currentTime
         const lastNow = this.queue[this.queue.length - 1] ?? last

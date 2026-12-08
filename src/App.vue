@@ -90,29 +90,38 @@ watch(() => [state.fx, state.vinylAuto], liveFx, { deep: true })
 const autoVinyl = computed(() => effectiveFx(ui.seed).vinyl)
 let genTimer = 0
 const pendingGen = ref(false)
-// live settings = vibe + learned taste + time-of-day drift (exports use state.gen alone)
+// live settings = vibe + learned taste + time-of-day drift (exports use state.gen alone).
+// A vibe change re-plans the songs that haven't started; taste and drift only
+// steer songs that aren't rendered yet, so a rendered next song is never lost.
 let sentGen = JSON.stringify(liveGen())
+let sentVibe = JSON.stringify(state.gen)
 watch(
   () => JSON.stringify(liveGen()),
   (j) => {
     clearTimeout(genTimer)
-    pendingGen.value = j !== sentGen
-    if (j === sentGen) return
+    const vibe = JSON.stringify(state.gen)
+    if (vibe === sentVibe) {
+      pendingGen.value = false
+      if (j !== sentGen) player.setTaste(liveGen())
+      sentGen = j
+      return
+    }
+    pendingGen.value = true
     genTimer = window.setTimeout(() => {
       sentGen = j
+      sentVibe = vibe
       player.setGen(liveGen())
       pendingGen.value = false
       refresh()
     }, 700)
   },
 )
-/** 👎 on the playing song: re-plan with the new taste right away and skip it */
+/** 👎 on the playing song: skip straight to the next one (the new taste steers the songs after it) */
 function onRated(v: number) {
   if (v !== -1) return
-  clearTimeout(genTimer)
-  pendingGen.value = false
+  // the taste watcher runs later: hand the new taste over first so the song rendered next uses it
   sentGen = JSON.stringify(liveGen())
-  player.setGen(liveGen())
+  if (JSON.stringify(state.gen) === sentVibe) player.setTaste(liveGen())
   player.skip()
 }
 
