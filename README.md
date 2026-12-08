@@ -21,6 +21,9 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **More like this:** pin a song you like and the radio keeps writing new songs with the same instruments, groove and sound.
 - **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.
+- **Generated record labels:** the spinning record wears a label drawn from the song itself: a pattern per style (sunburst for jazz, perspective grid for outrun, a pixel sprite for 8-bit…), its colours, the title and style/key/tempo around the rim, and a catalog number from the seed. It cross-fades when the song changes.
+- **Now playing card:** one click makes a 1200×630 PNG of the current song (label art, title, style, key, tempo, seed, site address) to download or send through the system share sheet, and copies the share link.
+- **Installable and offline:** lofigen is a PWA. After the first visit it loads and plays with no network (a small hand-written service worker precaches the build; the list of hashed files is generated at build time in `vite.config.ts`). A new deploy is picked up in the background and runs on the next load.
 
 No samples and no server. Every sound is synthesized with the Web Audio API or generated in JS (drum kits, Karplus-Strong guitar, ambience beds, reverb IRs).
 
@@ -88,3 +91,5 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 - `src/engine/player.ts`: endless live player.
 - `src/engine/exporter.ts`: chunked, streamable WAV export.
 - `cli/lofigen.ts`: Node command-line front end.
+- `src/components/labelArt.ts`, `cardArt.ts`: record label and share card drawing.
+- `pwa/sw.js`: service worker template (filled in and written to `dist/sw.js` by the build).
