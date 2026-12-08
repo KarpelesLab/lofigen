@@ -381,7 +381,9 @@ export class LivePlayer {
   /** seconds of rendered audio still to play */
   private ahead(now: number) {
     const last = this.queue[this.queue.length - 1]
-    return last ? Math.max(0, last.start + last.buffer.duration - now) : 0
+    if (!last) return 0
+    // a skipped song is on its way out
+    return Math.max(0, (last.skipped ? last.nextAt : last.start + last.buffer.duration) - now)
   }
 
   /** is enough audio queued? One song ahead normally; while hidden, minutes of it */
