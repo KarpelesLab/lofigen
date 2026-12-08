@@ -96,8 +96,10 @@ const pendingGen = ref(false)
 let sentGen = JSON.stringify(liveGen())
 let sentVibe = JSON.stringify(state.gen)
 watch(
-  () => JSON.stringify(liveGen()),
-  (j) => {
+  // read the reactive state itself (liveGen() goes through toRaw, which Vue can't track)
+  () => JSON.stringify([state.gen, state.taste, state.drift, state.driftHour]),
+  () => {
+    const j = JSON.stringify(liveGen())
     clearTimeout(genTimer)
     const vibe = JSON.stringify(state.gen)
     if (vibe === sentVibe) {
