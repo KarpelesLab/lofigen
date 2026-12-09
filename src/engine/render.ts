@@ -31,6 +31,24 @@ const KEYS_GAIN: Record<string, number> = {
 export interface RenderedSong {
   plan: SongPlan
   buffer: AudioBuffer
+  /** loudness-normalisation gain that was applied (1 when raw) */
+  gain: number
+}
+
+/** score parts that can be rendered on their own (stems) */
+export type ScorePart = 'keys' | 'keys2' | 'pad' | 'lead' | 'extra' | 'bass' | 'drums'
+
+export interface RenderOptions {
+  /** skip post-processing (tape stop, loudness normalisation, end fade) */
+  raw?: boolean
+  /**
+   * render only these parts of the score. The song is composed exactly as
+   * usual (same notes, same kick ducking), so the part renders sum to the full
+   * song before any non-linear song-bus stage (only the per-song crunch is one).
+   */
+  only?: ScorePart[]
+  /** use this normalisation gain instead of measuring the render's loudness */
+  gain?: number
 }
 
 /** target RMS of a rendered song before the master chain (~ -18 dBFS) */
@@ -38,8 +56,12 @@ export interface RenderedSong {
 const TARGET_LUFS = -12.5
 const CHILL_OFFSET = -1
 
-export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw?: boolean } = {}): Promise<RenderedSong> {
+export async function renderSong(plan: SongPlan, sampleRate: number, opts: RenderOptions = {}): Promise<RenderedSong> {
   const score = compose(plan)
+  if (opts.only) {
+    const keep = new Set(opts.only)
+    for (const k of ['keys', 'keys2', 'pad', 'lead', 'extra', 'bass', 'drums'] as const) if (!keep.has(k)) score[k] = []
+  }
   const total = plan.musicLen + plan.tail
   const length = Math.ceil(total * sampleRate)
   const ctx = new OfflineAudioContext({ numberOfChannels: 2, length, sampleRate })
@@ -80,8 +102,8 @@ export async function renderSong(plan: SongPlan, sampleRate: number, opts: { raw
         })
     }
   const buffer = await ctx.startRendering()
-  if (!opts.raw) postProcess(buffer, plan, score)
-  return { plan, buffer }
+  const gain = opts.raw ? 1 : postProcess(buffer, plan, score, opts.gain)
+  return { plan, buffer, gain }
 }
 
 interface Job {
@@ -396,7 +418,16 @@ function buildGraph(ctx: OfflineAudioContext, plan: SongPlan, sc: Score, stems: 
   return { jobs, ins, lanes }
 }
 
-function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
+/** gain that brings a song (its musical part) to the loudness target */
+export function loudnessGain(chans: Float32Array[], plan: SongPlan, sr: number): number {
+  const end = Math.min(chans[0].length, Math.floor(plan.musicLen * sr))
+  const lufs = integratedLoudness(chans, sr, 0, end)
+  if (!Number.isFinite(lufs)) return 1
+  const target = TARGET_LUFS + (STYLE_MAP[plan.style]?.group === 'chill' ? CHILL_OFFSET : 0)
+  return 10 ** (Math.max(-9, Math.min(9, target - lufs)) / 20)
+}
+
+function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score, fixedGain?: number): number {
   const sr = buffer.sampleRate
   const chans = [buffer.getChannelData(0), buffer.getChannelData(1)]
 
@@ -438,17 +469,12 @@ function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
   }
 
   // loudness normalisation (BS.1770, K-weighted & gated) over the musical part
-  const end = Math.min(chans[0].length, Math.floor(plan.musicLen * sr))
-  const lufs = integratedLoudness(chans, sr, 0, end)
-  if (Number.isFinite(lufs)) {
-    const target = TARGET_LUFS + (STYLE_MAP[plan.style]?.group === 'chill' ? CHILL_OFFSET : 0)
-    const db = Math.max(-9, Math.min(9, target - lufs))
-    const gn = 10 ** (db / 20)
-    for (const ch of chans) for (let i = 0; i < ch.length; i++) ch[i] *= gn
-  }
+  const gn = fixedGain ?? loudnessGain(chans, plan, sr)
+  if (gn !== 1) for (const ch of chans) for (let i = 0; i < ch.length; i++) ch[i] *= gn
   // fade the very end of the tail to zero
   const fl = Math.floor(0.3 * sr)
   for (const ch of chans) for (let i = 0; i < fl; i++) ch[ch.length - 1 - i] *= i / fl
+  return gn
 }
 
 function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuffer {
