@@ -3,7 +3,7 @@
 import { Rng, hashSeed } from './rng'
 import { STYLE_MAP, STYLES } from './styles'
 import { MODE_SCALES, pickProgression, pickRelatedProgression, type ModeId } from './theory'
-import type { GenSettings, Section, SectionType, SongPlan, StyleId, Timbre } from './types'
+import type { GenSettings, Section, SectionType, SetArc, SongPlan, StyleId, Timbre } from './types'
 
 /** ring-out rendered after the last bar */
 export const TAIL = 3.5
@@ -118,14 +118,16 @@ function buildClubStructure(rng: Rng, B: number): Section[] {
 export function themeFor(seed: number, index: number, gen: GenSettings): StyleId {
   const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
   const v = gen.variety
-  const sw = styleWeights(gen)
   const blockLen = Math.round(4 + 8 * (1 - v))
   const block = Math.floor(index / blockLen)
+  // with a set arc, each block's theme leans toward the styles that fit where the block sits in the arc
+  let sw = styleWeights(gen, arcLevelAt(gen, 0))
   let theme = pickW(new Rng(hashSeed(seed, 'theme', 0)), enabled, sw)
   for (let b = 1; b <= block; b++) {
+    if (gen.arc && gen.arc !== 'flat') sw = styleWeights(gen, arcLevelAt(gen, b * blockLen))
     const r = new Rng(hashSeed(seed, 'theme', b))
     if (r.chance(0.35 * (1 - v) * keepW(sw, theme))) continue // linger on the same theme
-    const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
+    const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x) && arcFits(gen, sw, x))
     const others = enabled.filter((x) => x !== theme)
     if (nb.length && r.chance(0.85 - 0.5 * v)) theme = pickW(r, nb, sw)
     else if (others.length) theme = pickW(r, others, sw)
@@ -133,12 +135,12 @@ export function themeFor(seed: number, index: number, gen: GenSettings): StyleId
   return theme
 }
 
-function pickStyle(rng: Rng, theme: StyleId, gen: GenSettings): StyleId {
+function pickStyle(rng: Rng, theme: StyleId, gen: GenSettings, index: number): StyleId {
   const enabled = gen.styles.length ? gen.styles : STYLES.map((s) => s.id)
   const v = gen.variety
-  const sw = styleWeights(gen)
+  const sw = styleWeights(gen, arcLevelAt(gen, index))
   if (rng.chance((1 - v) * keepW(sw, theme))) return theme
-  const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x))
+  const nb = STYLE_MAP[theme].neighbors.filter((x) => enabled.includes(x) && arcFits(gen, sw, x))
   if (nb.length && rng.chance(1 - v)) return pickW(rng, nb, sw)
   return pickW(rng, enabled, sw)
 }
@@ -222,16 +224,64 @@ export function driftBias(hour: number): { energy: number; tempo: number; styles
   return { energy, tempo, styles }
 }
 
-/** combined style weights from taste and drift, or null when neither is set */
-function styleWeights(gen: GenSettings): Weights {
+/** combined style weights from taste, drift and the set arc's level, or null when none is set */
+function styleWeights(gen: GenSettings, arcLevel = 0): Weights {
   const ts = gen.taste?.styles
   const hasTaste = !!ts && Object.values(ts).some((x) => x)
-  if (!hasTaste && gen.drift === undefined) return null
+  if (!hasTaste && gen.drift === undefined && !arcLevel) return null
   const dr = gen.drift !== undefined ? driftBias(gen.drift).styles : null
   const w: Weights = {}
-  for (const s of STYLES) w[s.id] = tasteMul(ts?.[s.id], 0.6) * (dr ? dr[s.id] : 1)
+  for (const s of STYLES) w[s.id] = tasteMul(ts?.[s.id], 0.6) * (dr ? dr[s.id] : 1) * Math.exp(2.2 * arcLevel * STYLE_LIFT[s.id])
+  if (arcLevel) {
+    // relative to the best fit, so a theme that doesn't suit this part of the set doesn't linger
+    const top = Math.max(...(gen.styles.length ? gen.styles : STYLES.map((s) => s.id)).map((s) => w[s] ?? 1))
+    for (const s of STYLES) w[s.id] = w[s.id]! / top
+  }
   return w
 }
+
+// ---- set arcs: an energy / tempo / style shape across a whole mix ----
+
+export const ARCS: { id: SetArc; name: string; blurb: string }[] = [
+  { id: 'flat', name: 'Flat', blurb: 'the same vibe all the way through' },
+  { id: 'warmup', name: 'Warm-up → peak → cool-down', blurb: 'starts mellow, peaks about two thirds in, settles at the end' },
+  { id: 'build', name: 'Slow build', blurb: 'starts calm and keeps climbing to the end' },
+  { id: 'winddown', name: 'Wind down (sleep)', blurb: 'starts easy and keeps getting slower and softer' },
+]
+
+/** how lively a style is (-1 sleepy .. 1 peak-time club), for leaning the style choice along an arc */
+const STYLE_LIFT: Record<StyleId, number> = {
+  sleepy: -1, rainy: -0.8, dusk: -0.45, koto: -0.35, jazz: -0.25, bossa: -0.05, chillhop: 0.15, boombap: 0.35,
+  dub: 0.3, citypop: 0.5, indie: 0.6, amapiano: 0.6, funk: 0.7, afrobeat: 0.7, outrun: 0.7, chip: 0.75, house: 0.85,
+  techno: 1, dnb: 1,
+}
+
+const ease = (x: number) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(x, 0, 1))
+
+/** the arc's level at position x (0..1 through the set): -1 calm .. 0 as set .. 1 peak */
+export function arcLevel(arc: SetArc | undefined, x: number): number {
+  x = clamp(x, 0, 1)
+  switch (arc) {
+    case 'warmup':
+      return x < 0.62 ? -0.7 + 1.7 * ease(x / 0.62) : 1 - 1.8 * ease((x - 0.62) / 0.38)
+    case 'build':
+      return -0.8 + 1.8 * ease(x)
+    case 'winddown':
+      return 0.1 - 1.1 * ease(x)
+    default:
+      return 0
+  }
+}
+
+/** where song `index` sits in the set (0..1); the live radio's arc spans an hour unless told otherwise */
+export function arcPos(gen: GenSettings, index: number): number {
+  return clamp(((index + 0.5) * (gen.songLength + GAP)) / (gen.arcLength ?? 3600), 0, 1)
+}
+
+/** along an arc, a neighbouring style only counts as a neighbour if it suits this part of the set */
+const arcFits = (gen: GenSettings, w: Weights, s: StyleId) => !w || !gen.arc || gen.arc === 'flat' || (w[s] ?? 1) >= 0.3
+
+const arcLevelAt = (gen: GenSettings, index: number) => (gen.arc && gen.arc !== 'flat' ? arcLevel(gen.arc, arcPos(gen, index)) : 0)
 
 /** instrument table reweighted by taste (same array back when there is none) */
 function tasteInst<T extends string>(items: [T, number][], gen: GenSettings): [T, number][] {
@@ -274,7 +324,7 @@ const MIN_CLUB_BARS = 28
 
 /** style of song `index`, decided independently of everything else so neighbours can look ahead */
 export function styleFor(seed: number, index: number, gen: GenSettings): StyleId {
-  return pickStyle(new Rng(hashSeed(seed, 'style', index)), themeFor(seed, index, gen), gen)
+  return pickStyle(new Rng(hashSeed(seed, 'style', index)), themeFor(seed, index, gen), gen, index)
 }
 
 const fitsTempo = (bpm: number, st: StyleId) => bpm >= STYLE_MAP[st].bpm[0] * 0.94 && bpm <= STYLE_MAP[st].bpm[1] * 1.06
@@ -292,8 +342,14 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
   const styleId = T?.style ?? styleFor(seed, index, gen)
   const st = STYLE_MAP[styleId]
   const form = st.form ?? 'song'
-  const cx = gen.complexity
-  const { energy: en, tempo: tempoSet } = feel(gen)
+  // set arc: lift (or calm) the energy, tempo and density where this song sits in the set
+  const arcL = T ? 0 : arcLevelAt(gen, index)
+  const cx = arcL ? clamp(gen.complexity + 0.1 * arcL, 0, 1) : gen.complexity
+  let { energy: en, tempo: tempoSet } = feel(gen)
+  if (arcL) {
+    en = clamp(en + 0.3 * arcL, 0, 1)
+    tempoSet = clamp(tempoSet + 0.5 * arcL, -1, 1)
+  }
 
   // beat-matched mix from the previous club track?
   const mixIn =
@@ -424,6 +480,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     playlistSeed: seed,
   }
   if (gen.imperfection) plan.imperfection = clamp(gen.imperfection, 0, 1)
+  if (gen.arc && gen.arc !== 'flat' && !T) plan.arcAt = { pos: arcPos(gen, index), level: arcL }
   if (T) {
     // keep the template's sound: instruments, timbre, kit, groove
     const keep = ['keys', 'keys2', 'lead', 'bass', 'pad', 'drums', 'kit', 'comp', 'bassline', 'tone', 'swing', 'crush', 'keysEcho', 'extras', 'theme', 'hue'] as const
@@ -441,6 +498,8 @@ export function planMix(seed: number, gen: GenSettings, duration: number): { son
   let n = Math.max(1, Math.round((avail + GAP) / (gen.songLength + GAP)))
   // never make songs shorter than ~20s of music
   while (n > 1 && (avail - (n - 1) * GAP) / n < 20) n--
+  // a set arc spans exactly this mix: song i sits at (i + 0.5) / n
+  if (gen.arc && gen.arc !== 'flat') gen = { ...gen, arcLength: n * (gen.songLength + GAP) }
   const w = Array.from({ length: n }, () => rng.range(0.8, 1.2))
   const songs: SongPlan[] = []
   const starts: number[] = []

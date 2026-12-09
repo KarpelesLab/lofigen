@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { exportPlanned, fmt } from '../engine/exporter'
 import { opusSupported } from '../engine/opus'
-import { planMix } from '../engine/planner'
+import { ARCS, planMix } from '../engine/planner'
+import type { SetArc } from '../engine/types'
 import { NOTE_NAMES } from '../engine/theory'
 import { effectiveFx, randomSeed, state } from '../store'
 
@@ -47,7 +48,15 @@ function setDur(sec: number) {
   s.value = sec % 60
 }
 
-const mix = computed(() => (valid.value ? planMix(seed.value, state.gen, duration.value) : null))
+// set shape: an energy / tempo / style arc across the whole mix (export only)
+const arc = ref<SetArc>(ARCS.some((x) => x.id === localStorage.getItem('lofigen.arc')) ? (localStorage.getItem('lofigen.arc') as SetArc) : 'flat')
+const arcBlurb = computed(() => ARCS.find((x) => x.id === arc.value)?.blurb ?? '')
+function setArc(v: SetArc) {
+  arc.value = v
+  localStorage.setItem('lofigen.arc', v)
+}
+
+const mix = computed(() => (valid.value ? planMix(seed.value, arc.value === 'flat' ? state.gen : { ...state.gen, arc: arc.value }, duration.value) : null))
 const tracklist = computed(() =>
   mix.value ? mix.value.songs.map((p, i) => `${fmt(mix.value!.starts[i])} ${p.title}`).join('\n') : '',
 )
@@ -140,6 +149,14 @@ const keyName = (k: number) => NOTE_NAMES[k]
       </div>
     </div>
 
+    <div class="label">Set shape</div>
+    <div class="arc">
+      <select :value="arc" class="mono" @change="setArc(($event.target as HTMLSelectElement).value as SetArc)">
+        <option v-for="x in ARCS" :key="x.id" :value="x.id">{{ x.name }}</option>
+      </select>
+      <span class="hint">{{ arcBlurb }}</span>
+    </div>
+
     <div v-if="mix" class="tracks">
       <div class="label">
         Tracklist · {{ mix.songs.length }} song{{ mix.songs.length > 1 ? 's' : '' }} · vinyl {{ effectiveFx(seed).vinyl ? Math.round(effectiveFx(seed).vinyl * 100) + '%' : 'off' }}
@@ -209,6 +226,15 @@ select {
 .presets .on {
   border-color: var(--accent);
   color: var(--accent);
+}
+.arc {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.arc .hint {
+  margin: 0;
 }
 .row2 {
   display: flex;

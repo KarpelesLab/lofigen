@@ -264,5 +264,48 @@ await test('imperfection 0 writes exactly the music from before the imperfection
   assert.equal(JSON.stringify(compose(p)), JSON.stringify(compose(p)))
 })
 
+await test('set arcs shape energy, tempo and style over a mix; flat plans what no arc plans; mixes still fit exactly', async () => {
+  const { STYLE_MAP } = await import('../src/engine/styles')
+  for (const [, gen] of gens) {
+    assert.equal(JSON.stringify(planMix(11, { ...gen, arc: 'flat' }, 3600)), JSON.stringify(planMix(11, gen, 3600)))
+    assert.equal(JSON.stringify(planSong(11, 5, { ...gen, arc: 'flat' })), JSON.stringify(planSong(11, 5, gen)))
+  }
+  // thirds of a one-hour mix, averaged over seeds: energy, bpm (chill styles), groove share (all styles)
+  const thirds = (arc: Gen['arc'], styles: Gen['styles'], f: (p: ReturnType<typeof planSong>) => number) => {
+    const sum = [0, 0, 0], n = [0, 0, 0]
+    for (let seed = 1; seed <= 12; seed++) {
+      const { songs, starts } = planMix(seed, { ...DEFAULT_GEN, styles, variety: 0.6, arc }, 3600)
+      songs.forEach((p, i) => {
+        const k = Math.min(2, Math.floor(((starts[i] + p.musicLen / 2) / 3600) * 3))
+        sum[k] += f(p)
+        n[k]++
+      })
+    }
+    return sum.map((s, k) => s / n[k])
+  }
+  const fx = (a: number[], d = 2) => a.map((x) => x.toFixed(d)).join(' / ')
+  for (const arc of ['flat', 'warmup', 'build', 'winddown'] as const) {
+    const en = thirds(arc, DEFAULT_GEN.styles, (p) => p.energy)
+    const bpm = thirds(arc, DEFAULT_GEN.styles, (p) => p.bpm)
+    const grv = thirds(arc, allStyles, (p) => (STYLE_MAP[p.style].group === 'groove' ? 1 : 0))
+    console.log(`      ${arc.padEnd(8)} energy ${fx(en)}   bpm ${fx(bpm, 0)}   groove share ${fx(grv)}`)
+    if (arc === 'warmup') for (const c of [en, bpm, grv]) assert.ok(c[1] > c[0] && c[1] > c[2], `${arc}: ${fx(c)}`)
+    if (arc === 'build') for (const c of [en, bpm, grv]) assert.ok(c[2] > c[1] && c[1] > c[0], `${arc}: ${fx(c)}`)
+    if (arc === 'winddown') for (const c of [en, bpm, grv]) assert.ok(c[0] > c[1] && c[1] > c[2], `${arc}: ${fx(c)}`)
+  }
+  for (const arc of ['warmup', 'build', 'winddown'] as const)
+    for (const [name, gen] of gens)
+      for (const d of [60, 600, 3600])
+        for (let seed = 1; seed <= 4; seed++) {
+          const { songs, starts } = planMix(seed, { ...gen, arc }, d)
+          const last = songs.length - 1
+          assert.ok(Math.abs(starts[last] + songs[last].musicLen + TAIL - d) < 1e-6, `${arc}/${name} d=${d}: wrong length`)
+          for (let i = 1; i < songs.length; i++) {
+            assert.equal(starts[i], nextStart(starts[i - 1], songs[i - 1], songs[i]))
+            if (songs[i].mixIn) assert.ok(songs[i - 1].mixOut && Math.abs(songs[i].bpm - songs[i - 1].bpm) < 1e-9, `${arc}/${name}: bad mix`)
+          }
+        }
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)

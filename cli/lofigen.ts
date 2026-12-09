@@ -11,7 +11,7 @@ import * as wa from 'node-web-audio-api'
 // expose the Web Audio globals the engine expects
 Object.assign(globalThis, { OfflineAudioContext: wa.OfflineAudioContext, AudioBuffer: wa.AudioBuffer })
 
-const { planMix, playlistVinyl } = await import('../src/engine/planner')
+const { planMix, playlistVinyl, ARCS } = await import('../src/engine/planner')
 const { streamPlanned, fmt } = await import('../src/engine/exporter')
 const { STYLES } = await import('../src/engine/styles')
 const { NOTE_NAMES } = await import('../src/engine/theory')
@@ -32,6 +32,8 @@ Usage: npx tsx cli/lofigen.ts [options]
       --tempo <-1..1>  tempo bias inside each style's range
       --song-length <s>  average song length in seconds (default 150)
       --human <0-1>    human feel: rate of tasteful mistakes (default 0.35, 0 = machine-tight)
+      --arc <name>     set shape across the mix: flat (default), warmup (warm-up, peak,
+                       cool-down), build (slow build), winddown (wind down for sleep)
       --fx k=v,...     master FX, e.g. muffle=0.3,wobble=0.5,rain=0.4,vinyl=0.15
                        (keys: ${Object.keys(DEFAULT_FX).join(', ')})
       --rate <hz>      44100 or 48000 (default 44100)
@@ -56,6 +58,7 @@ const { values: a } = parseArgs({
     tempo: { type: 'string' },
     'song-length': { type: 'string' },
     human: { type: 'string' },
+    arc: { type: 'string' },
     fx: { type: 'string' },
     rate: { type: 'string', default: '44100' },
     'list-styles': { type: 'boolean' },
@@ -138,6 +141,11 @@ if (a.styles) {
 for (const k of ['variety', 'energy', 'complexity', 'tempo'] as const) if (a[k] !== undefined) gen[k] = +a[k]!
 if (a['song-length']) gen.songLength = +a['song-length']
 if (a.human !== undefined) gen.imperfection = +a.human
+if (a.arc) {
+  const arc = ARCS.find((x) => x.id === a.arc)
+  if (!arc) throw new Error(`unknown arc: ${a.arc} (${ARCS.map((x) => x.id).join(', ')})`)
+  gen.arc = arc.id
+}
 const fx = { ...DEFAULT_FX, vinyl: playlistVinyl(seed) }
 for (const kv of a.fx?.split(',') ?? []) {
   const [k, v] = kv.split('=')
@@ -146,7 +154,7 @@ for (const kv of a.fx?.split(',') ?? []) {
 }
 
 const { songs, starts } = planMix(seed, gen, duration)
-console.log(`seed ${seed} · ${fmt(duration)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%`)
+console.log(`seed ${seed} · ${fmt(duration)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%${gen.arc ? ` · arc ${gen.arc}` : ''}`)
 songs.forEach((p, i) =>
   console.log(`  ${fmt(starts[i]).padStart(7)} ${p.mixIn ? "⇄" : " "} ${p.title.padEnd(28)} ${p.styleName.padEnd(16)} ${NOTE_NAMES[p.key]} ${p.mode.padEnd(10)} ${p.bpm.toFixed(0)} bpm  ${p.keys}/${p.lead}/${p.bass}`),
 )
