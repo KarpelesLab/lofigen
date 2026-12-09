@@ -8,14 +8,14 @@ import { STYLE_MAP } from './styles'
 
 const DRUM_GAIN: Record<DrumKind, number> = {
   kick: 1, snare: 0.72, rim: 0.45, hat: 0.3, ohat: 0.26, shaker: 0.14, ride: 0.26, brush: 0.35, perc: 0.45,
-  crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18, bell: 0.2,
+  crash: 0.32, clap: 0.62, tom: 0.6, riser: 0.18, bell: 0.2, phat: 0.26,
 }
 /** velocity tilt per piece: [corner Hz of the tilt, velocity that plays the sample as is] */
 const DRUM_VEL: Record<Exclude<DrumKind, 'riser'>, [number, number]> = {
   kick: [900, 0.9], snare: [2500, 0.9], clap: [2000, 0.85], tom: [1500, 0.8], perc: [1500, 0.6], rim: [2000, 0.6], brush: [2500, 0.6],
-  hat: [6000, 0.6], ohat: [5000, 0.6], ride: [5000, 0.6], shaker: [6000, 0.5], crash: [4000, 0.7], bell: [2000, 0.7],
+  hat: [6000, 0.6], ohat: [5000, 0.6], ride: [5000, 0.6], shaker: [6000, 0.5], crash: [4000, 0.7], bell: [2000, 0.7], phat: [3500, 0.5],
 }
-const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1, crash: -0.35, clap: 0.05, bell: 0.45 }
+const DRUM_PAN: Partial<Record<DrumKind, number>> = { hat: 0.3, ohat: 0.3, shaker: -0.4, ride: 0.35, perc: -0.25, rim: 0.1, crash: -0.35, clap: 0.05, bell: 0.45, phat: 0.25 }
 
 /** instruments that go through a distortion + cabinet stage on their bus */
 const DRIVE: Partial<Record<string, [drive: number, cab: number]>> = {
@@ -439,7 +439,7 @@ function mixDrums(ctx: OfflineAudioContext, plan: SongPlan, sc: Score): AudioBuf
   const L = buf.getChannelData(0)
   const R = buf.getChannelData(1)
   // open hats are choked by the next hat (the foot closes the cymbals)
-  const hatTimes = sc.drums.filter((e) => e.kind === 'hat' || e.kind === 'ohat').map((e) => e.t).sort((a, b) => a - b)
+  const hatTimes = sc.drums.filter((e) => e.kind === 'hat' || e.kind === 'ohat' || e.kind === 'phat').map((e) => e.t).sort((a, b) => a - b)
   const nextHat = (t: number) => {
     let lo = 0, hi = hatTimes.length
     while (lo < hi) {

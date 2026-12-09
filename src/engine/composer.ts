@@ -25,7 +25,7 @@ export interface NoteEv {
   acc?: boolean
 }
 
-export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'shaker' | 'ride' | 'brush' | 'perc' | 'crash' | 'clap' | 'tom' | 'riser' | 'bell'
+export type DrumKind = 'kick' | 'snare' | 'rim' | 'hat' | 'ohat' | 'phat' | 'shaker' | 'ride' | 'brush' | 'perc' | 'crash' | 'clap' | 'tom' | 'riser' | 'bell'
 
 export interface DrumEv {
   t: number
@@ -555,6 +555,10 @@ export function compose(plan: SongPlan): Score {
       sc.drums.push({ t: Math.max(0, t + rd.normal(0, 0.003)), kind, v: Math.min(1, v) })
       if (kind === 'kick') sc.kicks.push(t)
     }
+    // some boom-bap drummers keep the foot on the hi-hat pedal: a dark chick on 2 and 4 in the verses
+    // (own stream, so the rest of the kit plays the same)
+    const rph = new Rng(hashSeed(plan.seed, 'phat'))
+    const footHat = plan.drums === 'boombap' && rph.chance(0.35)
     const rimPat = [rd.pick([3, 6, 7]), rd.pick([10, 11, 13]), ...(rd.chance(0.5) ? [rd.pick([14, 15])] : [])]
     const CRASHY = ['rock', 'fourfloor', 'house', 'breakbeat', 'outrun', 'disco', 'funk']
     const four = ['fourfloor', 'house', 'disco']
@@ -618,11 +622,14 @@ export function compose(plan: SongPlan): Score {
             put(b.t0 + sw(s / 4), open ? 'ohat' : 'hat', acc * rd.range(0.7, 1) * (feel === 'boombap' ? 1 : 0.85))
           }
           if (dense && en > 0.3) for (let s = 1; s < 16; s += 2) put(b.t0 + sw(s / 4), 'shaker', rd.range(0.4, 0.8))
+          if (footHat && feel === 'boombap' && !dense)
+            for (const s of [4, 12]) if (!(dropout && s >= 8)) sc.drums.push({ t: b.t0 + sw(s / 4) + rph.normal(0.004, 0.003), kind: 'phat', v: rph.range(0.35, 0.5) })
           break
         }
         case 'jazz': {
           for (const s of [0, 4, 6, 8, 12, 14]) put(b.t0 + sw(s / 4), 'ride', (s % 8 === 4 || s % 8 === 0 ? 0.8 : 0.55) * rd.range(0.85, 1))
-          for (const s of [4, 12]) put(b.t0 + sw(s / 4), 'hat', 0.45)
+          // the foot closes the hi-hat on 2 and 4 under the ride
+          for (const s of [4, 12]) put(b.t0 + sw(s / 4), 'phat', 0.5)
           put(b.t0, 'kick', 0.45)
           if (rd.chance(0.4)) put(b.t0 + sw(10 / 4), 'kick', 0.35)
           for (let s = 0; s < 16; s += 4) put(b.t0 + sw(s / 4), 'brush', s % 8 === 4 ? 0.8 : 0.5)

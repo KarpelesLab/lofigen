@@ -69,6 +69,8 @@ export interface Kit {
   rim: Buf[]
   hat: Buf[]
   ohat: Buf[]
+  /** pedal hat: the foot closing the cymbals (a dark, short chick) */
+  phat: Buf[]
   shaker: Buf[]
   ride: Buf[]
   brush: Buf[]
@@ -377,6 +379,36 @@ function makeHat(rng: Rng, sr: number, p: KitParams, v: Var, open: boolean): Buf
   return edges(normalize(y, 0.8), sr, 0.3)
 }
 
+/** pedal hi-hat: the plates clapped shut by the foot. Darker and shorter than a
+ *  stick hit, mostly the 'chick' of the plates meeting, with a tiny low thump of the pedal */
+function makePedalHat(rng: Rng, sr: number, p: KitParams, v: Var): Buf {
+  const decay = 0.6 * p.hatDecay * v.decay
+  const n = Math.floor(0.09 * sr)
+  const metal = 0.6 * (p.hatMetal ?? 0.35)
+  const nz = noise(rng, n)
+  const mt = metallic(rng, sr, n, 1.5 * v.tune)
+  const f0 = 95 * v.tune * rng.range(0.95, 1.05)
+  const y = new Float32Array(n)
+  let ph = 0
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    const env = Math.exp(-t / decay)
+    const chick = 0.9 * nz[i] * Math.exp(-t / 0.004)
+    y[i] = ((1 - metal) * nz[i] + metal * mt[i]) * env * 0.6 + chick
+  }
+  filt(y, 'bp', 5200 * Math.sqrt(v.bright), 0.6, sr)
+  filt(y, 'hp', 0.55 * p.hatTone * v.bright, 0.7, sr)
+  filt(y, 'lp', 9000 * v.bright, 0.7, sr)
+  normalize(y, 0.8)
+  // the pedal: a soft low knock under the chick
+  for (let i = 0; i < n; i++) {
+    const t = i / sr
+    ph += f0 / sr
+    y[i] += 0.12 * Math.sin(2 * Math.PI * ph) * (1 - Math.exp(-t / 0.001)) * Math.exp(-t / 0.018)
+  }
+  return edges(normalize(y, 0.75), sr, 0.3)
+}
+
 function makeRide(rng: Rng, sr: number, v: Var): Buf {
   const n = Math.floor(1.6 * Math.max(1, v.decay) * sr)
   const mt = metallic(rng, sr, n, 2.0 * v.tune)
@@ -586,6 +618,7 @@ const PIECES: Record<Piece, { n: number; make: (rng: Rng, sr: number, p: KitPara
   rim: { n: 3, make: (r, sr, p, v) => (p.rim === 'wood' ? makeWoodblock(r, sr, v) : makeRim(r, sr, v)) },
   hat: { n: 4, make: (r, sr, p, v) => makeHat(r, sr, p, v, false) },
   ohat: { n: 3, make: (r, sr, p, v) => makeHat(r, sr, p, v, true) },
+  phat: { n: 3, make: (r, sr, p, v) => makePedalHat(r, sr, p, v) },
   shaker: { n: 4, make: (r, sr, p, v) => makeShaker(r, sr, v, p.shakerLen) },
   ride: { n: 3, make: (r, sr, _p, v) => makeRide(r, sr, v) },
   brush: { n: 3, make: (r, sr, _p, v) => makeBrush(r, sr, v) },
@@ -599,11 +632,11 @@ const PIECES: Record<Piece, { n: number; make: (rng: Rng, sr: number, p: KitPara
 /** how far the per-song draw may move each piece: [semitones of tuning, decay spread] */
 const SPREAD: Partial<Record<Piece, [number, number]>> = {
   kick: [1.5, 0.3], snare: [1.5, 0.3], snareHard: [1.5, 0.3], tom: [2, 0.3], perc: [1, 0.2], bell: [0.5, 0.15],
-  hat: [1, 0.35], ohat: [1, 0.35], ride: [1, 0.25], crash: [1, 0.25], clap: [0.8, 0.3], rim: [1, 0.15], shaker: [0, 0.15], brush: [0.5, 0.2],
+  hat: [1, 0.35], ohat: [1, 0.35], phat: [1, 0.3], ride: [1, 0.25], crash: [1, 0.25], clap: [0.8, 0.3], rim: [1, 0.15], shaker: [0, 0.15], brush: [0.5, 0.2],
 }
 
 /** level trims (dB) so each piece sits where the previous generation of kits did */
-const TRIM: Partial<Record<Piece, number>> = { hat: 2.5, ohat: 1.8, ride: 2.2, shaker: 2, tom: 1.3, clap: 1, perc: 1.1, snare: -0.4, snareHard: -0.4 }
+const TRIM: Partial<Record<Piece, number>> = { hat: 2.5, ohat: 1.8, phat: 1, ride: 2.2, shaker: 2, tom: 1.3, clap: 1, perc: 1.1, snare: -0.4, snareHard: -0.4 }
 
 const energy = (b: Buf) => {
   let e = 0
