@@ -2,7 +2,9 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import './style.css'
 
-createApp(App).mount('#app')
+// #tune: blind A/B listening page for the sound-design knobs (lazy-loaded)
+if (location.hash.startsWith('#tune')) void import('./tune/TunePage.vue').then((m) => createApp(m.default).mount('#app'))
+else createApp(App).mount('#app')
 
 // offline support: precaching service worker (generated at build time, see vite.config.ts)
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
