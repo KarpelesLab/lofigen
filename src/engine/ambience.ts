@@ -1,4 +1,4 @@
-// Procedurally generated ambience beds (vinyl, rain, fireplace, ocean, crickets), rendered
+// Procedurally generated ambience beds (vinyl, rain, fireplace, ocean, crickets, café), rendered
 // once per sample rate into seamless stereo loops that the master chain plays.
 //
 // Each bed is built from discrete events (drops, crackles, wave breaks, dust
@@ -13,7 +13,7 @@ import { TUNE, tuneSig } from './tuning'
 
 type Buf = Float32Array
 
-export type AmbienceId = 'vinyl' | 'rain' | 'fire' | 'waves' | 'night'
+export type AmbienceId = 'vinyl' | 'rain' | 'fire' | 'waves' | 'night' | 'cafe'
 
 const TWO_PI = 2 * Math.PI
 /** control-rate block length in samples */
@@ -682,6 +682,341 @@ function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
   return [L, R]
 }
 
+// ---------------------------------------------------------------- café
+
+/** vowel formants (F1, F2, F3) of an adult male voice; other voices scale them */
+const VOWELS: readonly (readonly [number, number, number])[] = [
+  [730, 1090, 2440], [530, 1840, 2480], [270, 2290, 3010], [570, 840, 2410],
+  [300, 870, 2240], [500, 1500, 2500], [660, 1720, 2410], [440, 1020, 2240],
+]
+
+interface Talker {
+  /** speaking pitch (Hz) */
+  f0: number
+  /** formant scale (vocal tract length) */
+  fs: number
+  /** breathiness */
+  br: number
+  /** syllables per second */
+  rate: number
+}
+
+/**
+ * One phrase of unintelligible speech (or a laugh) from a little source-filter
+ * voice: a buzzy glottal source and aspiration through three formant
+ * resonators that glide between random vowels, fricative hiss and stop gaps
+ * between syllables, a falling pitch line with stressed bumps. Added to L/R at
+ * t0 (wrapping), returns its duration in seconds.
+ */
+function talk(L: Buf, R: Buf, rng: Rng, sr: number, t0: number, sp: Talker, syl: number, g: number, p: number, lpf: number, laugh: boolean): number {
+  const n = L.length
+  // syllable plan, in control blocks
+  type Syl = { k0: number; kv: number; k1: number; amp: number; v: number; on: number; acc: number; fc: number }
+  const plan: Syl[] = []
+  const bs = sr / CR
+  let k = 0
+  for (let s = 0; s < syl; s++) {
+    const len = laugh ? rng.range(0.16, 0.22) : rng.range(0.65, 1.35) / sp.rate
+    // onset: 0 none, 1 fricative, 2 stop, 3 h (aspiration through the formants)
+    const on = laugh ? 3 : s && rng.chance(0.75) ? rng.weighted([[1, 0.35], [2, 0.4], [3, 0.1], [0, 0.15]] as const) : 0
+    const cons = on === 1 ? rng.range(0.05, 0.1) : on === 2 ? rng.range(0.025, 0.05) : on === 3 ? (laugh ? 0.07 : 0.05) : 0
+    const k0 = k
+    const kv = k0 + Math.round(cons * bs)
+    const k1 = kv + Math.round(len * bs)
+    const stress = rng.chance(0.3)
+    plan.push({
+      k0, kv, k1,
+      amp: (laugh ? 1 - (0.5 * s) / syl : rng.range(0.55, 0.85)) * (stress ? 1.25 : 1),
+      v: laugh ? rng.pick([0, 5, 6]) : rng.int(0, VOWELS.length),
+      on,
+      acc: (stress ? 1.12 : 1) * (1 + rng.normal(0, 0.03)),
+      fc: rng.range(2600, 6500),
+    })
+    k = k1
+  }
+  const nb = k + Math.round(0.08 * bs)
+  const av = new Float32Array(nb + 1)
+  const asp = new Float32Array(nb + 1)
+  const an = new Float32Array(nb + 1)
+  const fcn = new Float32Array(nb + 1).fill(4000)
+  const f0 = new Float32Array(nb + 1)
+  const F = [new Float32Array(nb + 1), new Float32Array(nb + 1), new Float32Array(nb + 1)]
+  const rise = !laugh && rng.chance(0.2) // a question
+  const lift = laugh ? 1.35 : 1
+  for (const s of plan) {
+    for (let j = s.k0; j < s.k1; j++) {
+      const x = (j - s.kv) / (s.k1 - s.kv)
+      if (j >= s.kv) av[j] = s.amp * Math.sin(Math.PI * Math.min(1, x * 1.15)) ** 0.6
+      else if (s.on === 1) an[j] = 0.5 * s.amp * Math.sin((Math.PI * (j - s.k0)) / (s.kv - s.k0))
+      else if (s.on === 3) asp[j] = 0.9 * s.amp * Math.sin((Math.PI * (j - s.k0)) / (s.kv - s.k0)) ** 0.5
+      if (s.on === 2 && j >= s.kv && j < s.kv + 0.012 * bs) an[j] = 0.6 * s.amp
+      fcn[j] = s.fc
+      const v = VOWELS[s.v]
+      for (let f = 0; f < 3; f++) F[f][j] = v[f] * sp.fs
+      const pos = j / nb
+      f0[j] = sp.f0 * lift * s.acc * (1.1 - 0.22 * pos) * (rise && pos > 0.75 ? 1 + 1.2 * (pos - 0.75) : 1)
+    }
+  }
+  for (let j = k; j <= nb; j++) {
+    f0[j] = f0[k - 1]
+    for (let f = 0; f < 3; f++) F[f][j] = F[f][k - 1]
+  }
+  // glide pitch and formants (articulation)
+  const ga = 1 - Math.exp(-1 / (0.03 * bs))
+  for (const c of [f0, ...F]) for (let j = 1; j <= nb; j++) c[j] = c[j - 1] + ga * (c[j] - c[j - 1])
+
+  const Q = [5, 9, 12]
+  const G = [1 / 5, 0.6 / 9, 0.3 / 12]
+  const fl = Q.map((q) => new Svf(sr, q, 1000))
+  const fr = new Svf(sr, 1.5, 4000)
+  const la = 1 - Math.exp((-TWO_PI * lpf) / sr)
+  const ta = 1 - Math.exp((-TWO_PI * 1800) / sr)
+  const [gl, gr] = pan(p)
+  const seed = rng.int(0, 1 << 30)
+  const jit = rng.int(0, 1 << 20)
+  let ph = rng.next()
+  let tl = 0
+  let lp = 0
+  let o = ((Math.floor(t0 * sr) % n) + n) % n
+  for (let b = 0; b < nb; b++) {
+    for (let f = 0; f < 3; f++) fl[f].tune(Math.min(F[f][b], 0.45 * sr))
+    fr.tune(fcn[b])
+    let a = av[b] * g
+    const da = (av[b + 1] * g - a) / CR
+    let h = asp[b] * g
+    const dh = (asp[b + 1] * g - h) / CR
+    let z = an[b] * g
+    const dz = (an[b + 1] * g - z) / CR
+    // a little pitch jitter per block
+    const inc = (f0[b] * (1 + 0.004 * hn(b, jit))) / sr
+    const br = sp.br
+    const fric = z !== 0 || dz !== 0
+    for (let i = 0; i < CR; i++, o = o + 1 < n ? o + 1 : 0) {
+      ph += inc
+      if (ph >= 1) ph -= 1
+      tl += ta * (2 * ph - 1 - tl)
+      const nz = hn(b * CR + i, seed)
+      const src = (tl + br * nz) * a + nz * h
+      fl[0].run(src)
+      fl[1].run(src)
+      fl[2].run(src)
+      let y = fl[0].bp * G[0] + fl[1].bp * G[1] + fl[2].bp * G[2]
+      if (fric) {
+        fr.run(nz)
+        y += fr.bp * (z / 1.5)
+      }
+      lp += la * (y - lp)
+      L[o] += lp * gl
+      R[o] += lp * gr
+      a += da
+      h += dh
+      z += dz
+    }
+  }
+  return nb / bs
+}
+
+/** a struck ceramic or metal object: a contact tick and a few inharmonic modes */
+function clink(L: Buf, R: Buf, rng: Rng, sr: number, t: number, amp: number, f: number, ratios: readonly number[], tau: number, p: number) {
+  const i0 = Math.floor(t * sr)
+  burst(L, R, i0, 0.35 * amp, 0.004, 0.0005, sr, p, 'hp', 3500, 0.7, rng.int(0, 1 << 30))
+  ratios.forEach((r, m) => ping(L, R, i0, (amp * rng.range(0.5, 1)) / (1 + 0.6 * m), f * r * rng.range(0.98, 1.02), (tau / (1 + 0.8 * m)) * rng.range(0.8, 1.2), sr, p))
+}
+
+/** diffuse room: four damped combs into two allpasses (Schroeder), pre-warmed on the tail so it loops */
+function room(x: Buf, sr: number, rt: number, damp: number, spread: number): Buf {
+  const n = x.length
+  const y = new Float32Array(n)
+  const s = sr / 44100
+  const cl = [1116, 1188, 1277, 1356].map((d) => Math.round((d + spread) * s))
+  const al = [556, 341].map((d) => Math.round((d + spread) * s))
+  const cb = cl.map((d) => new Float32Array(d))
+  const fb = cl.map((d) => 10 ** ((-3 * d) / (rt * sr)))
+  const cf = new Float64Array(4)
+  const ab = al.map((d) => new Float32Array(d))
+  const ci = [0, 0, 0, 0]
+  const ai = [0, 0]
+  const warm = Math.min(n, Math.ceil(rt * 1.2 * sr))
+  for (let pass = 0; pass < 2; pass++)
+    for (let i = pass ? 0 : n - warm; i < n; i++) {
+      const v = x[i] * 0.25
+      let o = 0
+      for (let c = 0; c < 4; c++) {
+        const b = cb[c]
+        const d = b[ci[c]]
+        cf[c] = d + damp * (cf[c] - d)
+        b[ci[c]] = v + cf[c] * fb[c]
+        if (++ci[c] >= b.length) ci[c] = 0
+        o += d
+      }
+      for (let a = 0; a < 2; a++) {
+        const b = ab[a]
+        const d = b[ai[a]]
+        b[ai[a]] = o + 0.5 * d
+        o = d - 0.5 * o
+        if (++ai[a] >= b.length) ai[a] = 0
+      }
+      if (pass) y[i] = o
+    }
+  return y
+}
+
+function genCafe(rng: Rng, sr: number, n: number): [Buf, Buf] {
+  const dur = n / sr
+  const L = new Float32Array(n)
+  const R = new Float32Array(n)
+  // Everything but the near clinks and the steam hiss is dull or distant, so it is
+  // made at half rate (half the cost) and brought up at the end. w*: what the room's
+  // reverb gets (the babble, the clatter; a little of it also stays dry), d*: dry.
+  const hs = sr / 2
+  const m = n / 2
+  const wL = new Float32Array(m)
+  const wR = new Float32Array(m)
+  const dL = new Float32Array(m)
+  const dR = new Float32Array(m)
+
+  // room tone: a soft low rumble (fridges, traffic through the window) and a little air
+  const nh = Math.ceil(m / CR)
+  const am = wobble(rng, nh, hs / CR, 0.05)
+  const tone = new Float32Array(nh)
+  const air = new Float32Array(nh)
+  for (let k = 0; k < nh; k++) {
+    tone[k] = 0.18 * Math.exp(0.25 * am[k])
+    air[k] = 0.012 * Math.exp(0.2 * am[k])
+  }
+  band(dL, tone, hs, { seed: 71, mode: 'lp', fc: 220, q: 0.6, hp: 35 })
+  dR.set(dL)
+  band(dL, air, hs, { seed: 73, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 })
+  band(dR, air, hs, { seed: 74, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 })
+
+  // tables of people talking: turns, pauses, now and then a laugh
+  for (let tb = rng.int(5, 8); tb > 0; tb--) {
+    const far = rng.range(0, 1)
+    const g = 0.5 * (1.2 - 0.8 * far)
+    const lpf = 4200 - 2400 * far
+    const p0 = rng.range(-0.85, 0.85)
+    const people: Talker[] = []
+    for (let s = rng.int(2, 4); s > 0; s--) {
+      const fem = rng.chance(0.5)
+      people.push({
+        f0: fem ? rng.range(175, 235) : rng.range(95, 135),
+        fs: fem ? rng.range(1.12, 1.22) : rng.range(0.95, 1.05),
+        br: fem ? rng.range(0.15, 0.4) : rng.range(0.05, 0.25),
+        rate: rng.range(3.8, 5.8),
+      })
+    }
+    let who = rng.int(0, people.length)
+    for (let t = rng.range(0, 4); t < dur; ) {
+      if (rng.chance(0.1)) {
+        // the table laughs: one or two people
+        for (let m = rng.int(1, 3); m > 0; m--) {
+          const sp = people[rng.int(0, people.length)]
+          talk(wL, wR, rng, hs, t + rng.range(0, 0.15), sp, rng.int(3, 8), g * 0.8, p0 + rng.range(-0.1, 0.1), lpf, true)
+        }
+        t += rng.range(1, 2)
+        continue
+      }
+      const sp = people[who]
+      t += talk(wL, wR, rng, hs, t, sp, rng.int(3, 15), g, p0 + rng.range(-0.08, 0.08), lpf, false)
+      // the next turn: often someone else, sometimes a breath and more of the same
+      if (rng.chance(0.65)) who = (who + rng.int(1, people.length)) % people.length
+      t += rng.chance(0.12) ? rng.range(2, 6) : rng.range(0.1, 0.9)
+    }
+  }
+
+  // cups set down on saucers, spoons, glasses: across the room, a few near
+  const CUP = [1, 2.31, 4.15, 6.4]
+  const GLASS = [1, 2.72, 5.1]
+  const SPOON = [1, 2.76, 5.4]
+  poisson(rng, dur, 0.45, () => 0.45, (t) => {
+    const near = rng.chance(0.25)
+    const a = (near ? 0.3 : 0.15) * rng.range(0.4, 1)
+    const p = rng.range(-0.9, 0.9)
+    const [l, r, s] = near ? [L, R, sr] : [wL, wR, hs]
+    const kind = rng.next()
+    if (kind < 0.5) {
+      // cup onto saucer: two or three quick contacts
+      const f = rng.range(1500, 2900)
+      const fs = rng.range(900, 1500)
+      let tt = t
+      for (let j = rng.int(2, 4); j > 0; j--) {
+        clink(l, r, rng, s, tt, a * rng.range(0.5, 1), f, CUP, rng.range(0.03, 0.07), p)
+        clink(l, r, rng, s, tt, a * 0.6 * rng.range(0.5, 1), fs, CUP, rng.range(0.05, 0.12), p)
+        tt += rng.range(0.012, 0.06)
+      }
+    } else if (kind < 0.8) clink(l, r, rng, s, t, a * 0.7, rng.range(2500, 4200), GLASS, rng.range(0.15, 0.4), p)
+    else clink(l, r, rng, s, t, a * 0.6, rng.range(3500, 6000), SPOON, rng.range(0.05, 0.12), p)
+  })
+  // someone stirring: a spoon ticking round the inside of a cup
+  poisson(rng, dur, 1 / 9, () => 1 / 9, (t) => {
+    const near = rng.chance(0.4)
+    const [l, r, s] = near ? [L, R, sr] : [wL, wR, hs]
+    const a = (near ? 0.15 : 0.09) * rng.range(0.5, 1)
+    const f = rng.range(1700, 3000)
+    const p = rng.range(-0.8, 0.8)
+    const per = rng.range(0.22, 0.32)
+    for (let j = rng.int(5, 12), tt = t; j > 0; j--, tt += per * rng.range(0.85, 1.15)) {
+      clink(l, r, rng, s, tt, a * rng.range(0.3, 1), f, CUP, rng.range(0.04, 0.09), p)
+      if (rng.chance(0.5)) clink(l, r, rng, s, tt + per * 0.5, a * rng.range(0.15, 0.4), f * 1.03, CUP, 0.04, p)
+    }
+  })
+
+  // the espresso machine: the knock box, then the steam wand stretching milk (a ragged
+  // "tsch-tsch-tsch") and rolling it smooth, a lower steadier hiss
+  const mp = rng.range(-0.6, 0.6)
+  const [ml, mr] = pan(mp)
+  for (let t = rng.range(2, 12); t < dur - 4; t += rng.range(18, 30)) {
+    for (let j = rng.int(2, 4), tt = t - rng.range(1.5, 3); j > 0; j--, tt += rng.range(0.12, 0.25)) {
+      const i0 = Math.floor(tt * hs)
+      ping(wL, wR, i0, 0.25, rng.range(90, 130), 0.03, hs, mp)
+      burst(wL, wR, i0, 0.12, 0.03, 0.006, hs, mp, 'bp', rng.range(500, 900), 1.2, rng.int(0, 1 << 30))
+    }
+    const len = rng.range(5, 9)
+    const str = rng.range(0.25, 0.45) // the stretching part
+    const N = Math.floor(len * sr)
+    const i0 = Math.floor(t * sr)
+    const hi = new Svf(sr, 0.9, 5000)
+    const lo = new Svf(sr, 1.2, 1800)
+    const seed = rng.int(0, 1 << 30)
+    const rate = rng.range(7, 11)
+    const ws = rng.int(0, 1 << 20)
+    let ph = 0
+    for (let j = 0; j < N; j++) {
+      const x = j / N
+      const e = 0.1 * Math.min(1, j / (0.08 * sr)) * Math.min(1, (N - j) / (0.25 * sr))
+      const s = x < str ? 1 : Math.exp(-(x - str) * 12)
+      ph += (rate * (1 + 0.3 * hn(j >> 9, ws))) / sr
+      const chop = 0.35 + 0.65 * Math.max(0, Math.sin(TWO_PI * ph)) ** 2
+      const nz = hn(j, seed)
+      hi.run(nz)
+      lo.run(nz)
+      const v = e * (s * chop * hi.bp + (1 - s) * 0.8 * lo.bp + 0.25 * hi.hp)
+      const k = (i0 + j) % n
+      L[k] += 0.6 * v * ml
+      R[k] += 0.6 * v * mr
+      wL[k >> 1] += 0.5 * v * ml
+      wR[k >> 1] += 0.5 * v * mr
+    }
+  }
+
+  // the room: everything distant is mostly reverb, a little of it direct
+  const rl = room(wL, hs, 0.9, 0.35, 0)
+  const rr = room(wR, hs, 0.9, 0.35, 23)
+  for (const [o, w, r, dr] of [[L, wL, rl, dL], [R, wR, rr, dR]]) {
+    for (let i = 0; i < m; i++) w[i] = 0.45 * w[i] + 1.4 * r[i] + dr[i]
+    // back to full rate: 4-point midpoint interpolation, wrapping
+    for (let i = 0; i < m; i++) {
+      const a = w[i ? i - 1 : m - 1]
+      const b = w[i]
+      const c = w[i + 1 < m ? i + 1 : i + 1 - m]
+      const d = w[i + 2 < m ? i + 2 : i + 2 - m]
+      o[2 * i] += b
+      o[2 * i + 1] += (9 * (b + c) - a - d) / 16
+    }
+  }
+  return [L, R]
+}
+
 // ---------------------------------------------------------------- cache + levels
 
 /** len: loop seconds; lufs: level; ceil: transient ceiling (soft knee at half of it) */
@@ -692,6 +1027,7 @@ const AMB: Record<AmbienceId, { len: number; lufs: number; ceil: number; gen: (r
   fire: { len: 30, lufs: -20, ceil: 0.3, gen: genFire },
   waves: { len: 45, lufs: -20, ceil: 0.5, gen: genWaves },
   night: { len: 36, lufs: -23, ceil: 0.4, gen: genNight },
+  cafe: { len: 40, lufs: -22, ceil: 0.5, gen: genCafe },
 }
 
 const ambCache = new Map<string, [Buf, Buf]>()

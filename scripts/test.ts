@@ -307,5 +307,19 @@ await test('set arcs shape energy, tempo and style over a mix; flat plans what n
         }
 })
 
+await test('café ambience: finite, levelled, seamless loop', async () => {
+  const { getAmbience } = await import('../src/engine/ambience')
+  const sr = 22050
+  const [L, R] = getAmbience('cafe', sr)
+  for (const ch of [L, R]) for (let i = 0; i < ch.length; i++) assert.ok(Number.isFinite(ch[i]) && Math.abs(ch[i]) <= 0.5, `sample ${i}: ${ch[i]}`)
+  const lufs = integratedLoudness([L, R], sr)
+  assert.ok(Math.abs(lufs + 22) < 0.5, `${lufs.toFixed(2)} LUFS`)
+  // the wrap is no bigger a step than a typical sample-to-sample step
+  let d = 0
+  for (let i = 1; i < L.length; i++) d += Math.abs(L[i] - L[i - 1])
+  d /= L.length - 1
+  assert.ok(Math.abs(L[0] - L[L.length - 1]) < 8 * d, `seam ${Math.abs(L[0] - L[L.length - 1])} vs mean step ${d}`)
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)

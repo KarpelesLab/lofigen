@@ -188,6 +188,7 @@ const AMB = [
   ['fire', 'Fireplace'],
   ['waves', 'Ocean waves'],
   ['night', 'Night crickets'],
+  ['cafe', 'Café murmur'],
 ] as const
 
 const pct = (v: number) => `${Math.round(v * 100)}%`

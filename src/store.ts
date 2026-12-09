@@ -165,6 +165,7 @@ export function surprise(styleIds: { id: GenSettings['styles'][number]; group: s
     fire: Math.random() < 0.12 ? r(0.2, 0.6) : 0,
     waves: Math.random() < 0.12 ? r(0.2, 0.6) : 0,
     night: Math.random() < 0.08 ? r(0.2, 0.5) : 0,
+    cafe: Math.random() < 0.08 && chill ? r(0.2, 0.5) : 0,
   })
   state.vinylAuto = true
   state.scene = null
