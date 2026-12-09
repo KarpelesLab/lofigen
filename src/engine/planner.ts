@@ -273,9 +273,12 @@ export function arcLevel(arc: SetArc | undefined, x: number): number {
   }
 }
 
-/** where song `index` sits in the set (0..1); the live radio's arc spans an hour unless told otherwise */
+/**
+ * where song `index` sits in the set (0..1); the live radio's arc spans an hour
+ * unless told otherwise, starting at song `arcStart` (when the shape was picked)
+ */
 export function arcPos(gen: GenSettings, index: number): number {
-  return clamp(((index + 0.5) * (gen.songLength + GAP)) / (gen.arcLength ?? 3600), 0, 1)
+  return clamp(((index - (gen.arcStart ?? 0) + 0.5) * (gen.songLength + GAP)) / (gen.arcLength ?? 3600), 0, 1)
 }
 
 /** along an arc, a neighbouring style only counts as a neighbour if it suits this part of the set */
@@ -499,7 +502,7 @@ export function planMix(seed: number, gen: GenSettings, duration: number): { son
   // never make songs shorter than ~20s of music
   while (n > 1 && (avail - (n - 1) * GAP) / n < 20) n--
   // a set arc spans exactly this mix: song i sits at (i + 0.5) / n
-  if (gen.arc && gen.arc !== 'flat') gen = { ...gen, arcLength: n * (gen.songLength + GAP) }
+  if (gen.arc && gen.arc !== 'flat') gen = { ...gen, arcLength: n * (gen.songLength + GAP), arcStart: 0 }
   const w = Array.from({ length: n }, () => rng.range(0.8, 1.2))
   const songs: SongPlan[] = []
   const starts: number[] = []

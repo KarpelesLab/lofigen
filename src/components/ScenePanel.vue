@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // Scenes (one-click presets) plus the live-radio steering: time-of-day drift and learned taste.
 import { computed } from 'vue'
+import { ARCS } from '../engine/planner'
 import { STYLE_MAP } from '../engine/styles'
+import type { SetArc } from '../engine/types'
 import { SCENES } from '../scenes'
 import { applyScene, resetTaste, sceneActive, state, tasteSummary } from '../store'
 
@@ -11,6 +13,14 @@ const daypart = computed(() => {
   const h = state.driftHour
   return h >= 5 && h < 11 ? 'morning: upbeat' : h < 17 && h >= 11 ? 'afternoon: easy-going' : h >= 17 && h < 22 ? 'evening: dusky' : 'late night: sleepy'
 })
+
+// session shape: the live radio follows a set arc over the next hour, starting when picked
+const SHAPES = ARCS.map((a) => ({ ...a, name: a.id === 'flat' ? 'none' : a.name.toLowerCase() }))
+const shapeHint = computed(() => (state.gen.arc && state.gen.arc !== 'flat' ? `${ARCS.find((a) => a.id === state.gen.arc)?.blurb ?? ''}, over the next hour` : ''))
+function setShape(v: SetArc) {
+  if (v === 'flat') delete state.gen.arc
+  else state.gen.arc = v
+}
 
 const taste = computed(() => {
   const t = tasteSummary()
@@ -49,6 +59,13 @@ const taste = computed(() => {
       <label class="tog" title="Live radio only: upcoming songs lean upbeat in the morning, dusky in the evening and sleepy late at night (local clock). Downloads are not affected.">
         <input v-model="state.drift" type="checkbox" /> time-of-day drift
         <span v-if="state.drift" class="dimv">· {{ daypart }}</span>
+      </label>
+      <label class="tog shape" title="Live radio only: upcoming songs follow an energy / tempo / style shape across the next hour, starting from the next song. Share links carry it; downloads use the set shape under Take it home.">
+        session shape
+        <select class="mono" :value="state.gen.arc ?? 'flat'" @change="setShape(($event.target as HTMLSelectElement).value as SetArc)">
+          <option v-for="a in SHAPES" :key="a.id" :value="a.id">{{ a.name }}</option>
+        </select>
+        <span v-if="shapeHint" class="dimv">· {{ shapeHint }}</span>
       </label>
       <span class="taste">
         <template v-if="state.ratings.length">
@@ -123,6 +140,10 @@ const taste = computed(() => {
 }
 .tog input {
   accent-color: var(--accent);
+}
+.shape select {
+  font-size: 0.8rem;
+  padding: 0.2rem 0.4rem;
 }
 .taste {
   display: flex;

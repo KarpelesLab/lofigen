@@ -347,6 +347,17 @@ await test('ambience beds: levelled, same sound as before, quick to make', async
   console.log(`      ms at ${sr} Hz: ${times.join(', ')}`)
 })
 
+await test('live set arc starts where it was picked (arcStart); mixes ignore it', async () => {
+  const { arcPos } = await import('../src/engine/planner')
+  const g = { ...DEFAULT_GEN, arc: 'build' as const }
+  // the shape picked at song 20 puts song 20 where song 0 would be
+  assert.equal(arcPos({ ...g, arcStart: 20 }, 20), arcPos(g, 0))
+  assert.equal(arcPos({ ...g, arcStart: 20 }, 5), 0)
+  const a = planSong(4, 23, { ...g, arcStart: 20 }), b = planSong(4, 23, g)
+  assert.ok(a.arcAt!.pos < b.arcAt!.pos)
+  assert.equal(JSON.stringify(planMix(11, { ...g, arcStart: 9 }, 1800)), JSON.stringify(planMix(11, g, 1800)))
+})
+
 await test('café ambience: finite, levelled, seamless loop', async () => {
   const { getAmbience } = await import('../src/engine/ambience')
   const sr = 22050

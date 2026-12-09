@@ -248,6 +248,11 @@ export interface GenSettings {
   arcLength?: number
 }
 
+export interface GenSettings {
+  /** live radio only: the song index the set arc starts from (default 0) */
+  arcStart?: number
+}
+
 export interface SongPlan {
   /** 0..1 rate of human mistakes the composer writes in (absent: none) */
   imperfection?: number

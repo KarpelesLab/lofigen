@@ -98,6 +98,14 @@ export class LivePlayer {
   pinned: SongPlan | null = null
   /** given plans (favorites, a song link) to play before the radio carries on */
   private given: SongPlan[] = []
+  /** renders of given plans, started the moment they are picked (alongside any radio render) */
+  private givenRenders = new Map<SongPlan, { job: Promise<AudioBuffer>; done: boolean }>()
+  /** a radio song rendered (or rendering) but put aside for given songs: it plays once the radio resumes */
+  private spare: { plan: SongPlan; job: Promise<AudioBuffer>; version: number } | null = null
+  /** wakes the pump out of waiting on a render (given songs were picked) */
+  private kick: () => void = () => {}
+  /** live radio: the song index the set arc (gen.arc) starts from */
+  private arcStart = 0
 
   constructor(gen: GenSettings, fx: FxSettings, seed: number) {
     this.gen = gen
@@ -240,6 +248,12 @@ export class LivePlayer {
     this.index = index
     this.history = []
     this.given = []
+    this.givenRenders.clear()
+    this.spare = null
+    this.arcStart = index
+    // whatever the radio was rendering belongs to the old playlist: stop waiting for it
+    this.version++
+    this.kick()
     if (was === 'playing' || was === 'loading') this.play()
     this.changed()
   }
@@ -251,7 +265,8 @@ export class LivePlayer {
     const cur = this.current()
     const up = this.queue.filter((q) => q.start > now)
     // the next song is ready: cut over almost at once; otherwise fade out while it renders
-    const ready = up.length > 0 && (up[0].given || up[0].version === this.version)
+    const g = this.given[0]
+    const ready = up.length > 0 ? !!up[0].given || up[0].version === this.version : !!g && !!this.givenRenders.get(g)?.done
     const at = now + (ready ? SKIP_LEAD : 0.9)
     if (cur) {
       cur.gain.gain.cancelScheduledValues(now)
@@ -319,12 +334,20 @@ export class LivePlayer {
 
   /** new generation settings: songs that haven't started yet get re-rendered */
   setGen(gen: GenSettings) {
+    const arcChanged = (gen.arc ?? 'flat') !== (this.gen.arc ?? 'flat')
     this.gen = gen
     this.version++
+    this.spare = null
     const ctx = this.ctx
-    if (!ctx) return
-    this.dropUpcoming(ctx.currentTime + 1.5, true)
-    this.pump()
+    if (ctx) this.dropUpcoming(ctx.currentTime + 1.5, true)
+    // a new set shape starts from the next song that isn't locked in yet
+    if (arcChanged) this.arcStart = this.index
+    if (ctx) this.pump()
+  }
+
+  /** the generation settings a radio song is planned with (the set arc anchored where it was picked) */
+  private planGen(): GenSettings {
+    return this.gen.arc && this.gen.arc !== 'flat' ? { ...this.gen, arcStart: this.arcStart } : this.gen
   }
 
   /** forget the queued songs starting after t (they get planned / rendered again) */
@@ -351,11 +374,42 @@ export class LivePlayer {
    */
   playPlans(plans: SongPlan[], now = true) {
     if (!plans.length) return
-    if (this.ctx && this.state !== 'stopped') this.dropUpcoming(this.ctx.currentTime)
+    if (this.ctx && this.state !== 'stopped') {
+      // the radio's next song is ready: keep it for when the radio resumes
+      const t = this.ctx.currentTime
+      const keep = this.queue.find((q) => q.start > t && !q.given && q.version === this.version)
+      this.dropUpcoming(t)
+      if (keep) this.spare = { plan: keep.plan, job: Promise.resolve(keep.buffer), version: keep.version }
+    }
     this.given = [...plans]
+    for (const p of this.givenRenders.keys()) if (!this.given.includes(p)) this.givenRenders.delete(p)
     if (!now) return this.changed()
     if (this.state === 'stopped') this.play()
-    else this.skip()
+    // start rendering the pick right away, next to whatever the radio is rendering
+    this.prerender(plans[0])
+    this.kick()
+    if (this.state !== 'loading') this.skip()
+  }
+
+  /**
+   * start rendering a plan that may be picked soon (hovering ▶ on a favorite),
+   * so playing it starts almost at once. Only the latest such plan is kept.
+   */
+  prerender(plan: SongPlan) {
+    const ctx = this.ctx
+    if (!ctx || this.givenRenders.has(plan)) return
+    for (const p of this.givenRenders.keys()) if (!this.given.includes(p)) this.givenRenders.delete(p)
+    const r = { job: renderSong(plan, ctx.sampleRate).then((x) => x.buffer), done: false }
+    r.job.then(
+      () => (r.done = true),
+      () => this.givenRenders.delete(plan),
+    )
+    this.givenRenders.set(plan, r)
+  }
+
+  /** keep a radio song for later, if it's still the radio's next one (and nothing better is kept) */
+  private putAside(plan: SongPlan, job: Promise<AudioBuffer>, version: number) {
+    if (plan.index === this.index && version === this.version && !this.spare) this.spare = { plan, job, version }
   }
 
   /** the given plan waiting to be played first, if any */
@@ -453,22 +507,40 @@ export class LivePlayer {
         const version = this.version
         const taste = this.tasteVersion
         const given = this.given[0] ?? null
+        // a radio song put aside for given songs is still good if nothing changed since
+        const sp = !given && this.spare?.version === version && this.spare.plan.index === this.index ? this.spare : null
         const plan =
           given ??
+          sp?.plan ??
           (this.pinned
-            ? planSong(this.seed, this.index, this.gen, { template: this.pinned, prev: prevPlan })
-            : planSong(this.seed, this.index, this.gen, { prev: prevPlan }))
+            ? planSong(this.seed, this.index, this.planGen(), { template: this.pinned, prev: prevPlan })
+            : planSong(this.seed, this.index, this.planGen(), { prev: prevPlan }))
         if (this.tooMuch(now, plan)) break
+        if (!given) this.spare = null
         const t0 = performance.now()
-        const { buffer } = await renderSong(plan, ctx.sampleRate)
-        console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms${hidden() ? ' (hidden)' : ''}`)
+        if (given) this.prerender(given)
+        const job = (given && this.givenRenders.get(given)?.job) || sp?.job || renderSong(plan, ctx.sampleRate).then((x) => x.buffer)
+        // given songs picked meanwhile don't wait for this render: it's set aside (or dropped) and they go first
+        const woke = new Promise<null>((r) => (this.kick = () => r(null)))
+        const buffer = await Promise.race([job, woke])
+        this.kick = () => {}
+        if (!buffer) {
+          if (!given) this.putAside(plan, job, version)
+          continue
+        }
+        if (!sp) console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms${hidden() ? ' (hidden)' : ''}`)
         if ((this.state as PlayerState) === 'stopped') break
         if (given) {
           // the list of given songs changed while rendering (another favorite picked)
           if (this.given[0] !== given) continue
           this.given.shift()
+          this.givenRenders.delete(given)
         } else {
-          if (this.given.length) continue // songs were given while rendering: they go first
+          if (this.given.length) {
+            // songs were given while rendering: they go first, this one waits
+            this.putAside(plan, job, version)
+            continue
+          }
           if (version !== this.version) continue // settings changed while rendering
           // taste changed while rendering: re-plan, unless this song is needed soon
           if (taste !== this.tasteVersion && this.ahead(ctx.currentTime) > 20) continue

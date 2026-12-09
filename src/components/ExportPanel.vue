@@ -60,7 +60,8 @@ function setArc(v: SetArc) {
   localStorage.setItem('lofigen.arc', v)
 }
 
-const mix = computed(() => (valid.value ? planMix(seed.value, arc.value === 'flat' ? state.gen : { ...state.gen, arc: arc.value }, duration.value) : null))
+// (the live radio's session shape, state.gen.arc, doesn't apply to downloads: they use this one)
+const mix = computed(() => (valid.value ? planMix(seed.value, { ...state.gen, arc: arc.value === 'flat' ? undefined : arc.value }, duration.value) : null))
 const tracklist = computed(() =>
   mix.value ? mix.value.songs.map((p, i) => `${fmt(mix.value!.starts[i])} ${p.title}`).join('\n') : '',
 )
