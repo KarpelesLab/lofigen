@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import ExportPanel from './components/ExportPanel.vue'
+import Favorites from './components/Favorites.vue'
 import ScenePanel from './components/ScenePanel.vue'
 import Thumbs from './components/Thumbs.vue'
 import JamPad from './components/JamPad.vue'
@@ -14,7 +15,7 @@ import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
 import { STYLES, STYLE_MAP } from './engine/styles'
 import { NOTE_NAMES } from './engine/theory'
 import type { Layers, SongPlan, StyleId } from './engine/types'
-import { effectiveFx, liveGen, randomSeed, resetDefaults, sceneActive, shareLink, state, surprise } from './store'
+import { effectiveFx, favs, isFav, linkedSong, liveGen, randomSeed, resetDefaults, sceneActive, shareLink, songLink, state, surprise, toggleFav } from './store'
 import { SCENE_MAP } from './scenes'
 
 const player = new LivePlayer(liveGen(), effectiveFx(state.seed), state.seed)
@@ -27,6 +28,8 @@ const ui = reactive({
   seed: player.seed,
   history: [] as SongPlan[],
   pinned: null as SongPlan | null,
+  /** a given song (song link) waiting for play */
+  cued: null as SongPlan | null,
 })
 const np = shallowRef<NowPlaying | null>(null)
 const analyser = shallowRef<AnalyserNode | null>(null)
@@ -40,11 +43,17 @@ function refresh() {
   ui.history = player.history.filter((p) => p !== ui.upNext).reverse()
   analyser.value = player.analyser
   ui.pinned = player.pinned
+  ui.cued = player.cued()
 }
 player.onChange = refresh
+// song link: cue that exact song, then carry on with the radio of its playlist
+if (linkedSong) {
+  player.reseed(player.seed, linkedSong.playlistSeed === player.seed ? linkedSong.index + 1 : 0)
+  player.playPlans([linkedSong], false)
+}
 let tick = 0
 
-const plan = computed(() => np.value?.plan ?? null)
+const plan = computed(() => np.value?.plan ?? (ui.state === 'stopped' || ui.state === 'loading' ? ui.cued : null))
 // sleep / focus timer: fade out and pause when it runs out
 const SLEEP_OPTS = [0, 15, 30, 45, 60, 90]
 const FADE = 30
@@ -94,8 +103,8 @@ const hue = computed(() => SCENE_MAP[sceneActive() ?? '']?.hue ?? plan.value?.hu
 watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
 
 // lock-screen metadata and media keys are handled by the player (engine/background.ts)
-watch(plan, (p) => {
-  if (p) document.title = `${p.title} · lofigen`
+watch([plan, () => favs.station], ([p, st]) => {
+  if (p) document.title = `${p.title} · ${st || 'lofigen'}`
 })
 
 async function toggle() {
@@ -213,11 +222,23 @@ function newSeed() {
   refresh()
 }
 
-// per-song download from history
+// my station / song links
+const linked = ref<number | null>(null)
+async function copySongLink(p: SongPlan) {
+  await navigator.clipboard.writeText(await songLink(p))
+  linked.value = p.seed
+  setTimeout(() => linked.value === p.seed && (linked.value = null), 1800)
+}
+function playGiven(plans: SongPlan[]) {
+  player.playPlans(plans)
+  refresh()
+}
+
+// per-song download from history (keyed by song seed)
 const songDl = reactive<Record<number, number | 'done'>>({})
 async function downloadSong(p: SongPlan) {
-  if (typeof songDl[p.index] === 'number') return
-  songDl[p.index] = 0
+  if (typeof songDl[p.seed] === 'number') return
+  songDl[p.seed] = 0
   try {
     // same format as the export panel's last choice
     const pref = localStorage.getItem('lofigen.format')
@@ -227,17 +248,17 @@ async function downloadSong(p: SongPlan) {
       sampleRate: pref === 'wav48' ? 48000 : 44100,
       format: opus ? 'opus' : 'wav',
       tags: { TITLE: p.title, GENRE: p.styleName },
-      onProgress: (pr) => (songDl[p.index] = pr.frac),
+      onProgress: (pr) => (songDl[p.seed] = pr.frac),
     })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
     a.download = `${p.title.replace(/[^\w\- ,()]+/g, '')}.${opus ? 'opus' : 'wav'}`
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000)
-    songDl[p.index] = 'done'
+    songDl[p.seed] = 'done'
   } catch (e) {
     console.error(e)
-    delete songDl[p.index]
+    delete songDl[p.seed]
   }
 }
 
@@ -268,6 +289,7 @@ onBeforeUnmount(() => {
   <header class="top">
     <div class="brand">
       <span class="logo">lofigen</span>
+      <span v-if="favs.station" class="station">♥ {{ favs.station }}</span>
       <span class="tag">beats to study, sleep &amp; solder to. Generated in your browser, never the same twice.</span>
     </div>
     <nav>
@@ -284,8 +306,8 @@ onBeforeUnmount(() => {
         <Visualizer :analyser="analyser" :hue="hue" :plan="plan" :playing="ui.state === 'playing'" />
       </div>
       <div class="info">
-        <template v-if="plan && np">
-          <div class="now">now playing</div>
+        <template v-if="plan">
+          <div class="now">{{ np ? 'now playing' : ui.state === 'loading' ? 'warming up the tape…' : 'shared song · press play' }}</div>
           <h1 class="title">{{ plan.title }}</h1>
           <div class="chips">
             <span class="chip accent">{{ plan.styleName }}</span>
@@ -296,10 +318,10 @@ onBeforeUnmount(() => {
             <span v-if="plan.mixIn" class="chip" title="Beat-matched mix from the previous song">⇄ mixed</span>
             <span v-if="plan.likeOf" class="chip accent" title="Variation of a song you liked">♥ like {{ plan.likeOf }}</span>
           </div>
-          <Timeline :plan="plan" :elapsed="np.elapsed" />
+          <Timeline :plan="plan" :elapsed="np?.elapsed ?? 0" />
           <div class="times mono">
-            <span>{{ fmt(np.elapsed) }}</span>
-            <span>{{ np.section ? ({ A: 'verse', B: 'hook' } as Record<string, string>)[np.section.type] ?? np.section.type : '' }}</span>
+            <span>{{ fmt(np?.elapsed ?? 0) }}</span>
+            <span>{{ np?.section ? ({ A: 'verse', B: 'hook' } as Record<string, string>)[np.section.type] ?? np.section.type : '' }}</span>
             <span>{{ fmt(plan.musicLen) }}</span>
           </div>
         </template>
@@ -324,6 +346,8 @@ onBeforeUnmount(() => {
             @click="likeThis"
           >{{ ui.pinned ? '♥ unpin' : '♡ more like this' }}</button>
           <Thumbs v-if="plan" :plan="plan" @rated="onRated" />
+          <button v-if="plan" class="btn ghost" :class="{ on: isFav(plan) }" title="Keep this song on your station (Favorites)" @click="toggleFav(plan)">{{ isFav(plan) ? '♥ kept' : '♡ keep' }}</button>
+          <button v-if="plan" class="btn ghost" title="Copy a link to this exact song" @click="copySongLink(plan)">{{ linked === plan.seed ? 'link copied ✓' : '🔗 song link' }}</button>
           <button
             class="btn ghost"
             :class="{ on: sleepAt }"
@@ -424,6 +448,7 @@ onBeforeUnmount(() => {
 
       <div class="col">
         <ExportPanel :live-seed="player.seed" />
+        <Favorites :dl="songDl" :playing="np?.plan ?? null" @play="playGiven" @download="downloadSong" />
         <section v-if="ui.history.length" class="panel history">
           <h2>Played</h2>
           <p class="hint">Liked one? Save it (in the format picked under <em>Take it home</em>), or ♡ it from the player for more like it.</p>
@@ -433,9 +458,13 @@ onBeforeUnmount(() => {
               <span class="ht">{{ p.title }}</span>
               <span class="hm">{{ p.styleName }} · {{ fmt(p.musicLen) }}</span>
               <Thumbs class="th" :plan="p" small />
-              <button class="btn small ghost" :disabled="typeof songDl[p.index] === 'number'" @click="downloadSong(p)">
-                {{ typeof songDl[p.index] === 'number' ? Math.round((songDl[p.index] as number) * 100) + '%' : songDl[p.index] === 'done' ? '✓ saved' : '⤓ save' }}
-              </button>
+              <span class="acts">
+                <button class="btn small ghost" :class="{ on: isFav(p) }" title="Keep on your station" @click="toggleFav(p)">{{ isFav(p) ? '♥' : '♡' }}</button>
+                <button class="btn small ghost" title="Copy a link to this exact song" @click="copySongLink(p)">{{ linked === p.seed ? '✓' : '🔗' }}</button>
+                <button class="btn small ghost" :disabled="typeof songDl[p.seed] === 'number'" @click="downloadSong(p)">
+                  {{ typeof songDl[p.seed] === 'number' ? Math.round((songDl[p.seed] as number) * 100) + '%' : songDl[p.seed] === 'done' ? '✓ saved' : '⤓ save' }}
+                </button>
+              </span>
             </li>
           </ul>
         </section>
@@ -750,9 +779,16 @@ main {
   grid-row: 1 / span 2;
   grid-column: 3;
 }
-.history button {
+.history .acts {
   grid-row: 1 / span 2;
   grid-column: 4;
+  display: flex;
+  gap: 0.2rem;
+}
+.station {
+  font-family: var(--serif);
+  font-style: italic;
+  color: var(--paper-dim);
 }
 footer {
   max-width: 1320px;
