@@ -3,6 +3,7 @@
 import type { NoteEv } from './composer'
 import { ksPluck } from './samples'
 import { mtof } from './theory'
+import { TUNE } from './tuning'
 import type { BassInst, KeysInst, LeadInst, PadInst, Timbre } from './types'
 
 export type InstId = KeysInst | LeadInst | BassInst | `pad:${PadInst}`
@@ -231,7 +232,7 @@ export class Instruments {
     const l = this.osc('sine', rate, t, stop)
     const g = this.gain(0)
     g.gain.setValueAtTime(0, t)
-    g.gain.linearRampToValueAtTime(depthHz, t + delay)
+    g.gain.linearRampToValueAtTime(depthHz * TUNE.vibrato, t + delay)
     l.connect(g).connect(target)
   }
 
@@ -660,11 +661,11 @@ export class Instruments {
     const tr = wurli ? 5 : [7, 6, 14][k]
     if (f * tr < this.sr * 0.4) {
       // (a pitched one-shot through the amp, which already scales with velocity)
-      const ta = (wurli ? 0.1 : [0.12, 0.06, 0.15][k]) * (0.3 + 1.4 * T.character) * Math.min(1.2, br) * (v > 0.7 ? 1.1 : v < 0.45 ? 0.7 : 0.9)
+      const ta = (wurli ? 0.1 : [0.12, 0.06, 0.15][k]) * (0.3 + 1.4 * T.character) * Math.min(1.2, br) * (v > 0.7 ? 1.1 : v < 0.45 ? 0.7 : 0.9) * TUNE.tine
       this.kpHit(k === 2 && !wurli ? 'pingLong' : 'ping', amp, t, Math.round((ta / (0.85 * pk / v)) * 50) / 50, (f * tr * kpCents(hd)) / 1000, stop)
     }
     // damper felt landing on the tine at key-up
-    if (off - t > 0.1 && v > 0.3) this.kpHit('thump', out, off, k === 1 && !wurli ? 0.04 : 0.028, Math.max(0.6, 0.8 + (m - 48) / 60))
+    if (off - t > 0.1 && v > 0.3) this.kpHit('thump', out, off, (k === 1 && !wurli ? 0.04 : 0.028) * TUNE.thump, Math.max(0.6, 0.8 + (m - 48) / 60))
   }
 
   /** piano: 0 grand, 1 upright, 2 felt (una corda), 3 tack / honky-tonk */
@@ -794,7 +795,7 @@ export class Instruments {
     // the pick bends the string sharp for a moment
     for (const o of [o1, o2]) {
       o.detune.automationRate = 'k-rate'
-      o.detune.setValueAtTime(25 * v, t)
+      o.detune.setValueAtTime(25 * v * TUNE.pick, t)
       o.detune.setTargetAtTime(0, t, 0.012)
       o.connect(lp)
     }
@@ -822,7 +823,7 @@ export class Instruments {
     }
     amp.connect(out)
     // key contact click (organs are not velocity sensitive)
-    this.kpHit('click', out, t, T.character < 0.5 ? 0.05 : 0.09, 0.7 + 0.6 * T.bright)
+    this.kpHit('click', out, t, (T.character < 0.5 ? 0.05 : 0.09) * TUNE.keyClick, 0.7 + 0.6 * T.bright)
   }
 
   /** clavinet pickup/filter tabs: 0 brilliant, 1 treble, 2 medium, 3 soft (lower pickup) */
@@ -837,7 +838,7 @@ export class Instruments {
     const wt = k === 0 ? (T.character > 0.5 ? 'pulse25' : 'pulse12') : k === 1 ? 'pulse12' : 'pulse25'
     this.osc(wt, f * kpCents(hd), t, stop).connect(hp).connect(lp).connect(amp).connect(out)
     // the yarn damper slapping the string at key-up
-    if (d > 0.05 && v > 0.3) this.kpHit('thump', out, Math.max(t + d, t + 0.02), 0.04, 1.5)
+    if (d > 0.05 && v > 0.3) this.kpHit('thump', out, Math.max(t + d, t + 0.02), 0.04 * TUNE.thump, 1.5)
   }
 
   /** chord stab: 0 detuned saws, 1 M1-style organ stab, 2 dub chord (square, dark, longer) */
@@ -1131,8 +1132,8 @@ export class Instruments {
     const bp = this.filter('bandpass', this.lbClamp(f * (from ? 2 : 4)), vr === 2 ? 0.9 : 1.2)
     bp.frequency.setTargetAtTime(this.lbClamp(f * 2), t, 0.03)
     const ng = this.gain(0)
-    const air = v * (0.015 + 0.05 * T.character) * [2, 1, 1.4][vr] * (1.25 - 0.5 * v)
-    this.lbBurst(ng.gain, t, t + d, from ? air : v * (vr === 2 ? 0.55 : 0.35), air, 0.025, 0.04)
+    const air = v * (0.015 + 0.05 * T.character) * [2, 1, 1.4][vr] * (1.25 - 0.5 * v) * TUNE.breath
+    this.lbBurst(ng.gain, t, t + d, from ? air : v * (vr === 2 ? 0.55 : 0.35) * TUNE.chiff, air, 0.025, 0.04)
     nz.connect(bp).connect(ng).connect(out)
   }
 
@@ -1163,8 +1164,8 @@ export class Instruments {
       const nz = this.lbNoise(t, stop, m + 7)
       const bp = this.filter('bandpass', this.lbClamp(f * (tin ? 3 : 1)), tin ? 1.4 : 5)
       const ng = this.gain(0)
-      const air = v * (vr === 0 ? 0.2 : tin ? 0.05 : 0.1)
-      this.lbBurst(ng.gain, t, t + d, from ? air : air * (tin ? 6 : 2), air, 0.03, 0.04)
+      const air = v * (vr === 0 ? 0.2 : tin ? 0.05 : 0.1) * TUNE.breath
+      this.lbBurst(ng.gain, t, t + d, from ? air : air * (tin ? 6 : 2) * TUNE.chiff, air, 0.03, 0.04)
       nz.connect(bp).connect(ng).connect(out)
     }
   }
@@ -1183,7 +1184,7 @@ export class Instruments {
     const lp = this.filter('lowpass', this.lbClamp(cut * (from ? 1.1 : 1.8)), 1 + 3 * T.character)
     lp.frequency.setTargetAtTime(cut, t + 0.01, 0.07 + 0.12 * T.decay)
     const oscs = vr === 2 ? [-dt * 0.6, dt * 0.6] : [0]
-    const vib = d > 0.3 ? this.lbVib(t, stop, 5, f * 0.003, 0.35) : null
+    const vib = d > 0.3 ? this.lbVib(t, stop, 5, f * 0.003 * TUNE.vibrato, 0.35) : null
     for (const c of oscs) {
       const o = this.osc(vr === 0 ? 'square' : 'sawtooth', from || f, t, stop, c)
       if (from) o.frequency.setTargetAtTime(f, t, 0.025)
@@ -1250,7 +1251,7 @@ export class Instruments {
     const amp = this.gain(0)
     const stop = this.env(amp.gain, t, d, { a: from ? 0.003 : 0.006, peak: v * 0.3, tau: 1.5, sus: 0.85, rel: 0.08 })
     const lp = this.filter('lowpass', [2600, 3500, 2300][vr] * br, [0.9, 1.2, 2][vr])
-    const vib = d > 0.3 ? this.lbVib(t, stop, 5.5, f * (0.006 + 0.01 * T.detune), Math.min(0.3, d * 0.5)) : null
+    const vib = d > 0.3 ? this.lbVib(t, stop, 5.5, f * (0.006 + 0.01 * T.detune) * TUNE.vibrato, Math.min(0.3, d * 0.5)) : null
     const base = (h - 0.5) * 6
     const voices: [OscillatorType, number, number][] = vr === 0 ? [['sawtooth', base, 1]] : [['sawtooth', base - dt * 0.4, 1], ['square', base + dt * 0.4, 0.5]]
     for (const [type, c, g] of voices) {
@@ -1262,7 +1263,7 @@ export class Instruments {
         o.detune.setTargetAtTime(c, t + 0.03, 0.06)
       } else {
         // the pick pushes the string sharp for a moment
-        o.detune.setValueAtTime(c + 12, t)
+        o.detune.setValueAtTime(c + 12 * TUNE.pick, t)
         o.detune.setTargetAtTime(c, t, 0.01)
       }
       vib?.connect(o.frequency)
@@ -1324,7 +1325,7 @@ export class Instruments {
       flt.frequency.linearRampToValueAtTime(this.lbClamp(f * (3 + 4 * T.bright) * (0.5 + 0.8 * v) * k), t + (vr === 2 ? 0.09 : 0.05))
       flt.frequency.setTargetAtTime(this.lbClamp(f * (2 + 2.5 * T.bright) * (0.55 + 0.6 * v) * k), t + 0.07, 0.3)
     }
-    const vib = d > 0.4 ? this.lbVib(t, stop, 5.3, f * 0.004, 0.35) : null
+    const vib = d > 0.4 ? this.lbVib(t, stop, 5.3, f * 0.004 * TUNE.vibrato, 0.35) : null
     const base = (h - 0.5) * 6
     for (const c of [-dt * 0.3 + base, dt * 0.3 + base]) {
       const o = this.osc('sawtooth', from || f, t, stop, c)
@@ -1355,7 +1356,7 @@ export class Instruments {
     const lp = this.filter('lowpass', this.lbClamp(2600 * br * (0.7 + 0.5 * v)), 1)
     const base = (h - 0.5) * 6
     const reeds = vr === 0 ? [base - dt * 0.8, base + dt * 0.8 + 4] : [base]
-    const vib = vr === 1 && d > 0.3 ? this.lbVib(t, stop, 4.8, f * (0.002 + 0.004 * T.detune), 0.3) : null
+    const vib = vr === 1 && d > 0.3 ? this.lbVib(t, stop, 4.8, f * (0.002 + 0.004 * T.detune) * TUNE.vibrato, 0.3) : null
     for (const c of reeds) {
       const o = this.lbOsc(vr === 2 ? 'harmonica' : 'melodica', f, t, stop, c)
       if (vr === 2 && !from && d > 0.3 && h < 0.35) {
@@ -1434,8 +1435,8 @@ export class Instruments {
     const nz = this.lbNoise(t, stop, m + 11)
     const bp = this.filter('bandpass', vr === 2 ? 1800 : 2600, 1)
     const ng = this.gain(0)
-    const air = v * 0.035 * [3, 1, 1.2][vr] * (1.3 - 0.6 * v)
-    this.lbBurst(ng.gain, t, off, from ? air : air + v * 0.06, air, 0.06, 0.04)
+    const air = v * 0.035 * [3, 1, 1.2][vr] * (1.3 - 0.6 * v) * TUNE.breath
+    this.lbBurst(ng.gain, t, off, from ? air : air + v * 0.06 * TUNE.chiff, air, 0.06, 0.04)
     nz.connect(bp).connect(ng).connect(out)
   }
 
@@ -1475,7 +1476,7 @@ export class Instruments {
     const nz = this.lbNoise(t, stop, m * 1.26)
     const nb = this.filter('bandpass', 3200 * fs, 0.8)
     const ng = this.gain(0)
-    this.env(ng.gain, t, d, { a: 0.02, peak: v * 0.025 * [1, 1, 3][vr], tau: 0.08, sus: [0.2, 0.2, 0.5][vr], rel: 0.1 })
+    this.env(ng.gain, t, d, { a: 0.02, peak: v * 0.025 * [1, 1, 3][vr] * TUNE.breath, tau: 0.08, sus: [0.2, 0.2, 0.5][vr], rel: 0.1 })
     nz.connect(nb).connect(ng).connect(out)
   }
 
@@ -1502,7 +1503,7 @@ export class Instruments {
     // muraiki: loud detached notes start with an explosive gust of air
     const gust = !from && v > 0.75 ? 1.8 : 1
     const k = [1.6, 1, 0.6][vr]
-    this.env(ng.gain, t, d, { a: 0.015, peak: v * 0.3 * br * k * gust, tau: 0.09, sus: (0.3 + 0.2 * T.character) / gust, rel: 0.15 })
+    this.env(ng.gain, t, d, { a: 0.015, peak: v * 0.3 * br * k * gust * TUNE.breath * (gust > 1 ? TUNE.chiff : 1), tau: 0.09, sus: (0.3 + 0.2 * T.character) / gust, rel: 0.15 })
     nz.connect(bp).connect(nlp).connect(ng).connect(out)
   }
 
@@ -1546,7 +1547,7 @@ export class Instruments {
     const tl = this.filter('lowpass', vr === 0 ? 260 : 360, 1)
     const tg = this.gain(0)
     tg.gain.setValueAtTime(0, t)
-    tg.gain.linearRampToValueAtTime(v * 0.9 * [1.4, 1, 0.7][vr], t + 0.003)
+    tg.gain.linearRampToValueAtTime(v * 0.9 * [1.4, 1, 0.7][vr] * TUNE.thump, t + 0.003)
     tg.gain.setTargetAtTime(0, t + 0.003, 0.014)
     nz.connect(tl).connect(tg).connect(out)
   }
@@ -1665,7 +1666,7 @@ export class Instruments {
     const stop = this.env(amp.gain, t, vr === 2 ? Math.min(d, 0.3) : d, { a: 0.003, peak: v * 0.55 * [0.8, 1, 1.4][vr], tau: [0.6, 0.5, 0.16][vr] * dk, sus: [0.4, 0.35, 0.1][vr], rel: 0.05 })
     // the pick: a bright edge that closes within a few ms, then the string's own decay
     const tone = [0.5, 1, 0.7][vr]
-    const lp = this.filter('lowpass', this.lbClamp(f * 45 * tone * (0.5 + 0.6 * v)), 0.9)
+    const lp = this.filter('lowpass', this.lbClamp(f * 45 * tone * (0.5 + 0.6 * v) * TUNE.pick), 0.9)
     lp.frequency.setTargetAtTime(this.lbClamp(f * 12 * br * (0.6 + 0.6 * v) * tone), t, 0.006)
     lp.frequency.setTargetAtTime(f * 3 * [0.8, 1, 0.9][vr], t + 0.02, 0.15)
     const saw = this.osc('sawtooth', f, t, stop, 8)
@@ -1703,7 +1704,7 @@ export class Instruments {
     const nz = this.lbNoise(t, t + 0.05, m * 1.7)
     const hp = this.filter('highpass', pop ? 2500 : 1800, 0.8)
     const cg = this.gain(0)
-    cg.gain.setValueAtTime(v * (pop ? 0.35 : 0.18), t)
+    cg.gain.setValueAtTime(v * (pop ? 0.35 : 0.18) * TUNE.fretClick, t)
     cg.gain.setTargetAtTime(0, t, pop ? 0.008 : 0.005)
     nz.connect(hp).connect(cg).connect(out)
   }

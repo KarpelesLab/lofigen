@@ -9,6 +9,7 @@
 // pre-warmed on the buffer's tail before the real pass.
 import { integratedLoudness } from './loudness'
 import { hashSeed, Rng } from './rng'
+import { TUNE, tuneSig } from './tuning'
 
 type Buf = Float32Array
 
@@ -306,7 +307,7 @@ function genVinyl(rng: Rng, sr: number, n: number): [Buf, Buf] {
   const sp = rng.next() * rev
   for (let t = sp; t < dur; t += rev) tick(t + rng.normal(0, 0.0008), 0.45 * rng.range(0.85, 1), 0.00006)
   circ(ticks, 'hp', 300, 0.6, sr)
-  for (let i = 0; i < n; i++) mono[i] += ticks[i]
+  for (let i = 0; i < n; i++) mono[i] += ticks[i] * TUNE.crackle
   for (let i = 0; i < n; i++) {
     L[i] += mono[i]
     R[i] += mono[i]
@@ -449,7 +450,7 @@ function genFire(rng: Rng, sr: number, n: number): [Buf, Buf] {
   // crackles: woody clicks that come in bursts
   const click = (t: number, a: number, p: number) => {
     const i0 = Math.floor(t * sr)
-    a *= sgn(rng)
+    a *= sgn(rng) * TUNE.crackle
     ping(L, R, i0, a, rng.range(1500, 7500), rng.range(0.00012, 0.0005), sr, p)
     if (rng.chance(0.4)) ping(L, R, i0, a * 0.5, rng.range(700, 2000), rng.range(0.0005, 0.0015), sr, p)
   }
@@ -548,7 +549,7 @@ function genWaves(rng: Rng, sr: number, n: number): [Buf, Buf] {
     const wa = 0.3 + 0.5 * s
     const wt = 1 + 2.6 * s
     const wf = (t: number) => 2600 + 9000 * Math.exp(-t / (wt * 0.9))
-    const wl = 1.3 * s ** 1.2
+    const wl = 1.3 * s ** 1.2 * TUNE.waveWash
     for (let c = 0; c < 2; c++) hump(wash[c], crs, tw, wa, wt, wl * gw[c], 0.3 * s, c ? undefined : washW, c ? undefined : wf)
     hump(washF, crs, tw, wa, wt, wl, 0.3 * s)
     // fizz: bubbles popping in the foam, lasting into the backwash
@@ -708,7 +709,9 @@ function soft(b: Buf, t: number, ceil: number) {
 /** Seamless stereo loop for an ambience bed, levelled to a fixed loudness. */
 export function getAmbience(id: AmbienceId, sr: number): [Buf, Buf] {
   const ck = `${id}@${sr}`
-  const hit = ambCache.get(ck)
+  // auditioned knob values (#tune page) are never cached: the beds are large
+  const tuned = tuneSig(['crackle', 'waveWash']) !== ''
+  const hit = tuned ? undefined : ambCache.get(ck)
   if (hit) return hit
   const spec = AMB[id]
   const n = Math.round((spec.len * sr) / CR) * CR
@@ -728,6 +731,6 @@ export function getAmbience(id: AmbienceId, sr: number): [Buf, Buf] {
     }
   }
   const out: [Buf, Buf] = [L, R]
-  ambCache.set(ck, out)
+  if (!tuned) ambCache.set(ck, out)
   return out
 }

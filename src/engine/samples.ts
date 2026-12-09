@@ -3,6 +3,7 @@
 // per sample rate.
 import { hashSeed, Rng } from './rng'
 import type { KitId, Timbre } from './types'
+import { TUNE, tuneSig } from './tuning'
 
 type Buf = Float32Array
 
@@ -226,7 +227,7 @@ function makeKick(rng: Rng, sr: number, p: KickP, v: Var): Buf {
     // drum head's first inharmonic mode, gone in ~40 ms
     if (skin) x += skin * 0.35 * Math.sin(ph2) * eSkin[i] + skin * 6 * thump![i] * eThump[i]
     // beater click
-    x += p.click * (beat[i] * eBeat[i] + 0.6 * Math.sin((TAU * tickF * i) / sr) * eTick[i])
+    x += p.click * TUNE.kickClick * (beat[i] * eBeat[i] + 0.6 * Math.sin((TAU * tickF * i) / sr) * eTick[i])
     y[i] = Math.tanh(drive * x)
   }
   return edges(normalize(y, 0.95), sr, 0.3)
@@ -277,7 +278,7 @@ function makeSnare(rng: Rng, sr: number, kind: SnareKind, v: Var, hard = false, 
     ph += (f * (1 + 0.05 * eb[i])) / sr
     // wires answer a hair after the head and ring a little longer than they hit
     const wEnv = Math.min(1, t / (s.att + 0.0012)) * (0.7 * ew1[i] + 0.3 * ew2[i])
-    y[i] = s.shell * amps[0] * Math.sin(TAU * ph) * e0[i] + s.wires * nz[i] * wEnv + stk * stick[i] * es[i]
+    y[i] = s.shell * amps[0] * Math.sin(TAU * ph) * e0[i] + s.wires * TUNE.snareWires * nz[i] * wEnv + stk * stick[i] * es[i]
   }
   for (let k = 1; k < 4; k++) mode(y, sr, f * MODES[k], s.shell * amps[k], dec[k], rng.next() * TAU)
   if (hard) {
@@ -373,8 +374,8 @@ function makeHat(rng: Rng, sr: number, p: KitParams, v: Var, open: boolean): Buf
     const chick = (open ? 0.3 : 0.5) * nz[i] * Math.exp(-t / 0.0025)
     y[i] = ((1 - metal) * nz[i] + metal * (0.6 * mt[i] + 0.4 * mt2[i])) * env + chick
   }
-  filt(y, 'bp', 9500 * Math.sqrt(v.bright), 0.5, sr)
-  filt(y, 'hp', p.hatTone * v.bright, 0.8, sr)
+  filt(y, 'bp', 9500 * Math.sqrt(v.bright) * TUNE.hatBright, 0.5, sr)
+  filt(y, 'hp', p.hatTone * v.bright * TUNE.hatBright, 0.8, sr)
   filt(y, 'lp', 15000 * v.bright, 0.7, sr)
   return edges(normalize(y, 0.8), sr, 0.3)
 }
@@ -664,7 +665,7 @@ const kitCache = new Map<string, Kit>()
 export function getKit(id: KitId, sr: number, tone: KitTone = NEUTRAL): Kit {
   const q = (x: number) => Math.round(Math.min(1, Math.max(0, x)) * 1000)
   const tk = [tone.bright, tone.decay, tone.detune, tone.character].map(q).join('.')
-  const ck = `${id}@${sr}#${tk}`
+  const ck = `${id}@${sr}#${tk}${tuneSig(['kickClick', 'snareWires', 'hatBright'])}`
   const hit = kitCache.get(ck)
   if (hit) {
     kitCache.delete(ck)
