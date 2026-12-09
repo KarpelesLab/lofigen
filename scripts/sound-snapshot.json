@@ -17,7 +17,7 @@
     "jazz": {
       "plan": "piano/sax/round/none/soft",
       "layers": {
-        "drums": {"rms":-19.9,"centroid":1778,"crest":14.2,"bands":[-0.2,-15.7,-29.9,-27,-24.3,-29.6]},
+        "drums": {"rms":-19.9,"centroid":1776,"crest":14.2,"bands":[-0.2,-15.7,-29.9,-27,-24.3,-29.6]},
         "bass": {"rms":-18.4,"centroid":155,"crest":12.8,"bands":[-0.7,-8.4,-27.9,-70.7,-85.8,-93.9]},
         "keys": {"rms":-20.2,"centroid":793,"crest":19.1,"bands":[-14.9,-2.5,-4.6,-12.4,-27.3,-60.9]},
         "lead": {"rms":-26.8,"centroid":2042,"crest":17.6,"bands":[-68,-53.8,-3.1,-3.4,-12.4,-33.4]},
@@ -28,7 +28,7 @@
     "sleepy": {
       "plan": "piano+musicbox/whistle/round/choir/soft",
       "layers": {
-        "drums": {"rms":-23,"centroid":2152,"crest":15.1,"bands":[-0.1,-16.6,-28.8,-28.5,-23.4,-27.6]},
+        "drums": {"rms":-23,"centroid":2143,"crest":15.1,"bands":[-0.1,-16.6,-28.9,-28.5,-23.4,-27.7]},
         "bass": {"rms":-19.7,"centroid":79,"crest":12.4,"bands":[0,-26.1,-71.3,-86.4,-98.3,-105.4]},
         "keys": {"rms":-20.5,"centroid":446,"crest":20.7,"bands":[-8.2,-1.5,-8.5,-26.3,-42.7,-86.6]},
         "lead": {"rms":-26.8,"centroid":719,"crest":15.8,"bands":[-62.4,-46.6,0,-41.5,-49.4,-60.8]},
@@ -61,7 +61,7 @@
     "dusk": {
       "plan": "pluck/softsaw/808/warm/808",
       "layers": {
-        "drums": {"rms":-19.2,"centroid":1169,"crest":14.2,"bands":[0,-24.1,-30.9,-26.6,-30.1,-38.1]},
+        "drums": {"rms":-19.2,"centroid":1168,"crest":14.2,"bands":[0,-24,-30.9,-26.6,-30.1,-38.1]},
         "bass": {"rms":-21.6,"centroid":232,"crest":11.3,"bands":[0,-22.4,-49.3,-56.2,-52.7,-54.6]},
         "keys": {"rms":-27.1,"centroid":918,"crest":26.2,"bands":[-34.6,-2.8,-4,-11,-26.8,-52.5]},
         "lead": {"rms":-29.1,"centroid":1836,"crest":20.3,"bands":[-63.8,-60.2,-1.8,-5.2,-15.3,-38.6]},
@@ -127,7 +127,7 @@
     "dnb": {
       "plan": "rhodes+vibes/flute/808/warm/break",
       "layers": {
-        "drums": {"rms":-16.9,"centroid":1737,"crest":14.5,"bands":[-0.2,-13.8,-26,-29.9,-23.9,-27.9]},
+        "drums": {"rms":-16.9,"centroid":1739,"crest":13.4,"bands":[-0.2,-14,-26,-29.9,-23.9,-27.9]},
         "bass": {"rms":-18.7,"centroid":280,"crest":11.3,"bands":[-0.2,-12.9,-26.8,-50.6,-49.9,-53.8]},
         "keys": {"rms":-19.2,"centroid":745,"crest":16,"bands":[-13.5,-2.6,-4,-20.7,-29.2,-36.9]},
         "lead": {"rms":-21.7,"centroid":1205,"crest":12,"bands":[-62.7,-51.5,-0.1,-15.3,-33.3,-45.6]},
@@ -138,7 +138,7 @@
     "outrun": {
       "plan": "synthkeys/softsaw/synth/strings/tight",
       "layers": {
-        "drums": {"rms":-15,"centroid":1859,"crest":12.6,"bands":[-0.3,-12.8,-25.2,-30.8,-26.1,-28]},
+        "drums": {"rms":-15,"centroid":1856,"crest":12.6,"bands":[-0.3,-12.8,-25.3,-30.8,-26.2,-28]},
         "bass": {"rms":-16.4,"centroid":179,"crest":12.7,"bands":[-0.4,-10.5,-24,-47.4,-69.5,-88.9]},
         "keys": {"rms":-23.4,"centroid":838,"crest":16.6,"bands":[-10.4,-2.9,-5,-10.6,-28.4,-56.1]},
         "lead": {"rms":-25.2,"centroid":1069,"crest":15.1,"bands":[-76,-61.8,-0.2,-12.8,-27.4,-55.1]},
@@ -160,7 +160,7 @@
     "dub": {
       "plan": "organ+guitar/flute/808/none/tight",
       "layers": {
-        "drums": {"rms":-21.1,"centroid":1733,"crest":18.7,"bands":[-0.3,-12.2,-23.6,-29.9,-27.1,-28]},
+        "drums": {"rms":-21.1,"centroid":1753,"crest":18.7,"bands":[-0.3,-12.2,-23.6,-29.9,-26.9,-27.8]},
         "bass": {"rms":-17.5,"centroid":201,"crest":11.7,"bands":[-0.1,-16.9,-43.2,-31.9,-62,-92]},
         "keys": {"rms":-19.1,"centroid":885,"crest":17,"bands":[-39.3,-5.1,-2.2,-10.4,-38.1,-41.4]},
         "lead": {"rms":-22.7,"centroid":1212,"crest":12.1,"bands":[-65.2,-51.6,-0.2,-14.1,-31.7,-46.5]},
@@ -171,7 +171,7 @@
     "chip": {
       "plan": "chip/chiplead/chipbass/none/chip",
       "layers": {
-        "drums": {"rms":-18.1,"centroid":2278,"crest":16,"bands":[-0.7,-9.5,-19,-21.5,-22.2,-24.1]},
+        "drums": {"rms":-18.1,"centroid":2277,"crest":16,"bands":[-0.7,-9.6,-19.1,-21.5,-22.2,-24.1]},
         "bass": {"rms":-20.9,"centroid":232,"crest":9.1,"bands":[-0.7,-8.9,-17.7,-38.5,-62.4,-77.9]},
         "keys": {"rms":-28.7,"centroid":3725,"crest":20.1,"bands":[-19.2,-17.5,-6.4,-3.4,-6.8,-11.4]},
         "lead": {"rms":-31.7,"centroid":3764,"crest":10.9,"bands":[-48.8,-39.7,-0.9,-10,-11.9,-15.7]},
@@ -193,7 +193,7 @@
     "amapiano": {
       "plan": "rhodes+vibes/sax/logdrum/warm/deep",
       "layers": {
-        "drums": {"rms":-16.8,"centroid":1674,"crest":11.6,"bands":[-0.1,-21.1,-27.5,-25.4,-28.5,-31.6]},
+        "drums": {"rms":-16.8,"centroid":1671,"crest":11.6,"bands":[-0.1,-21,-27.5,-25.4,-28.6,-31.7]},
         "bass": {"rms":-18.4,"centroid":220,"crest":13.5,"bands":[-0.6,-9,-25.3,-36.9,-58.9,-101.2]},
         "keys": {"rms":-20.9,"centroid":812,"crest":17.3,"bands":[-12.5,-2.2,-5.2,-15.6,-25.6,-33.3]},
         "lead": {"rms":-29.2,"centroid":1923,"crest":17.5,"bands":[-58.4,-45.7,-1.2,-6.5,-18.7,-31.3]},
@@ -204,7 +204,7 @@
     "afrobeat": {
       "plan": "mutegtr+horns/none/slap/none/afro",
       "layers": {
-        "drums": {"rms":-18.4,"centroid":2391,"crest":16.7,"bands":[-0.3,-12.8,-18.8,-27.1,-22.5,-23.6]},
+        "drums": {"rms":-18.4,"centroid":2386,"crest":16.8,"bands":[-0.3,-12.8,-18.8,-27.1,-22.5,-23.6]},
         "bass": {"rms":-22.3,"centroid":914,"crest":17.9,"bands":[-1.8,-6.1,-11.2,-19.6,-33.5,-36.6]},
         "keys": {"rms":-20,"centroid":1559,"crest":20.4,"bands":[-36.8,-10,-7.4,-1.6,-15.6,-55.5]},
         "lead": null,
