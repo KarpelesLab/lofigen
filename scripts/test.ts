@@ -307,6 +307,46 @@ await test('set arcs shape energy, tempo and style over a mix; flat plans what n
         }
 })
 
+await test('ambience beds: levelled, same sound as before, quick to make', async () => {
+  const { getAmbience } = await import('../src/engine/ambience')
+  const sr = 22050
+  // per bed: target LUFS, then per channel the level (dB RMS) and a brightness (the
+  // frequency of a sine with the same first-difference to signal energy ratio, Hz)
+  const want = {
+    vinyl: [-28, -33.01, 3472, -32.9, 3598],
+    rain: [-20, -25.34, 3082, -25.55, 3183],
+    fire: [-20, -22.63, 1383, -22.59, 1402],
+    waves: [-20, -28.91, 4563, -28.89, 4406],
+    night: [-23, -29.92, 4363, -28.44, 3523],
+    cafe: [-22, -24.04, 914, -25.49, 1102],
+  } as const
+  const times: string[] = []
+  for (const [id, [lufs, ...prints]] of Object.entries(want) as [keyof typeof want, readonly number[]][]) {
+    const t0 = performance.now()
+    const [L, R] = getAmbience(id, sr)
+    const ms = performance.now() - t0
+    times.push(`${id} ${ms.toFixed(0)}`)
+    // generous: about 20x what it takes on a desktop, so only a gross slowdown trips it
+    assert.ok(ms < 2000, `${id}: ${ms.toFixed(0)} ms to make at ${sr} Hz`)
+    const got = integratedLoudness([L, R], sr)
+    assert.ok(Math.abs(got - lufs) < 0.3, `${id}: ${got.toFixed(2)} LUFS, want ${lufs}`)
+    ;[L, R].forEach((ch, c) => {
+      let e = 0
+      let d = 0
+      for (let i = 0; i < ch.length; i++) {
+        assert.ok(Number.isFinite(ch[i]) && Math.abs(ch[i]) < 1, `${id} sample ${i}: ${ch[i]}`)
+        e += ch[i] * ch[i]
+        if (i) d += (ch[i] - ch[i - 1]) ** 2
+      }
+      const db = 10 * Math.log10(e / ch.length)
+      const hz = (Math.acos(1 - d / (2 * e)) / (2 * Math.PI)) * sr
+      const [wdb, whz] = prints.slice(2 * c)
+      assert.ok(Math.abs(db - wdb) < 0.5 && Math.abs(hz / whz - 1) < 0.05, `${id}/${c ? 'R' : 'L'}: ${db.toFixed(2)} dB ${hz.toFixed(0)} Hz, was ${wdb} dB ${whz} Hz`)
+    })
+  }
+  console.log(`      ms at ${sr} Hz: ${times.join(', ')}`)
+})
+
 await test('café ambience: finite, levelled, seamless loop', async () => {
   const { getAmbience } = await import('../src/engine/ambience')
   const sr = 22050
