@@ -25,6 +25,16 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
 - **Feedback:** the *feedback* button (and the links in the footer) opens a GitHub issue pre-filled with the playing song, a link that reproduces your settings, and your browser, so a report about a sound can be traced back to the exact song.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.
+- **My station:** *♡ keep* the playing song (or anything in the history) and it goes to your station, saved in the browser as its full song plan (up to 500 songs), so it replays exactly. Play one now, play them all (in order or shuffled), download, copy a link or remove them; the radio carries on afterwards. Give your station a name and it shows in the header and the page title.
+- **Song links:** *🔗 song link* copies a link to one exact song: its whole plan, deflated and base64url-encoded in the hash (`#s=…`, about 1.5 kB). Opening it shows the song in the deck ready to play, then the radio continues with the rest of its playlist. Playlist share links (*share this vibe*) work as before.
+- **Embeddable mini player:** `embed.html` is a small player for an iframe (play/pause, next, title, style, a small record visualizer, a link back to the full site). Put a playlist or song link hash after it:
+
+  ```html
+  <iframe src="https://karpeleslab.github.io/lofigen/embed.html#s=…" width="480" height="160"
+          style="border:0;border-radius:14px" allow="autoplay" title="lofigen"></iframe>
+  ```
+
+  Without a hash it plays the default chill radio from a random seed. Anything after `#` in a share link or song link from the app works as is.
 - **Generated record labels:** the spinning record wears a label drawn from the song itself: a pattern per style (sunburst for jazz, perspective grid for outrun, a pixel sprite for 8-bit…), its colours, the title and style/key/tempo around the rim, and a catalog number from the seed. It cross-fades when the song changes.
 - **Now playing card:** one click makes a 1200×630 PNG of the current song (label art, title, style, key, tempo, seed, site address) to download or send through the system share sheet, and copies the share link.
 - **Installable and offline:** lofigen is a PWA. After the first visit it loads and plays with no network (a small hand-written service worker precaches the build; the list of hashed files is generated at build time in `vite.config.ts`). A new deploy is picked up in the background and runs on the next load.
@@ -98,4 +108,6 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 - `src/engine/exporter.ts`: chunked, streamable WAV export.
 - `cli/lofigen.ts`: Node command-line front end.
 - `src/components/labelArt.ts`, `cardArt.ts`: record label and share card drawing.
+- `src/links.ts`: playlist and song link encoding; `src/components/Favorites.vue`: the *My station* panel.
+- `embed.html`, `src/embed.ts`, `src/Embed.vue`: the embeddable mini player (a second Vite entry, precached by the service worker like the rest).
 - `pwa/sw.js`: service worker template (filled in and written to `dist/sw.js` by the build).
