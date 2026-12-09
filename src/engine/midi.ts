@@ -23,7 +23,7 @@ const GM_PROGRAM: Record<string, number> = {
 
 /** GM drum notes; risers (noise sweeps) have no GM equivalent and are left out */
 const GM_DRUM: Record<Exclude<DrumKind, 'riser'>, number> = {
-  kick: 36, snare: 38, rim: 37, hat: 42, ohat: 46, shaker: 70, ride: 51, brush: 38, perc: 63, crash: 49, clap: 39, tom: 45, bell: 53,
+  kick: 36, snare: 38, rim: 37, hat: 42, ohat: 46, phat: 44, shaker: 70, ride: 51, brush: 38, perc: 63, crash: 49, clap: 39, tom: 45, bell: 53,
 }
 const TOMS = [41, 43, 45, 47, 48, 50]
 
