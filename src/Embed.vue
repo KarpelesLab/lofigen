@@ -7,27 +7,53 @@ import { LivePlayer, type PlayerState } from './engine/player'
 import { playlistVinyl } from './engine/planner'
 import { STYLE_MAP } from './engine/styles'
 import { DEFAULT_FX, DEFAULT_GEN, type GenSettings, type SongPlan } from './engine/types'
-import type { SharePayload } from './links'
+import { readHash, type SharePayload } from './links'
 import { SCENE_MAP } from './scenes'
 
 const props = defineProps<{ link: { share: SharePayload | null; plan: SongPlan | null }; hash: string }>()
-const share = props.link.share ?? {}
-const gen: GenSettings = { ...DEFAULT_GEN, ...share.gen, layers: { ...DEFAULT_GEN.layers, ...share.gen?.layers } }
-gen.styles = gen.styles.filter((s) => s in STYLE_MAP)
-if (!gen.styles.length) gen.styles = [...DEFAULT_GEN.styles]
-const seed = typeof share.seed === 'number' ? share.seed : Math.floor(Math.random() * 1e9)
-const fx = { ...DEFAULT_FX, ...share.fx }
-if (share.vinylAuto ?? true) fx.vinyl = playlistVinyl(seed)
 
-const player = new LivePlayer(gen, fx, seed)
-const song = props.link.plan
-if (song) {
+/** what a link asks for: settings, seed and maybe one exact song */
+function resolve(link: { share: SharePayload | null; plan: SongPlan | null }) {
+  const share = link.share ?? {}
+  const gen: GenSettings = { ...DEFAULT_GEN, ...share.gen, layers: { ...DEFAULT_GEN.layers, ...share.gen?.layers } }
+  gen.styles = gen.styles.filter((s) => s in STYLE_MAP)
+  if (!gen.styles.length) gen.styles = [...DEFAULT_GEN.styles]
+  const seed = typeof share.seed === 'number' ? share.seed : Math.floor(Math.random() * 1e9)
+  const fx = { ...DEFAULT_FX, ...share.fx }
+  if (share.vinylAuto ?? true) fx.vinyl = playlistVinyl(seed)
+  return { gen, fx, seed, scene: share.scene ?? '', song: link.plan }
+}
+
+const first = resolve(props.link)
+const player = new LivePlayer(first.gen, first.fx, first.seed)
+const scene = shallowRef(first.scene)
+/** the full site, with the same playlist or song */
+const siteFor = (hash: string) => new URL(hash ? `./#${hash}` : './', location.href).href
+const site = shallowRef(siteFor(props.hash))
+function cue(song: SongPlan | null, seed: number, now: boolean) {
+  if (!song) return
   player.reseed(seed, song.playlistSeed === seed ? song.index + 1 : 0)
-  player.playPlans([song], false)
+  player.playPlans([song], now)
+}
+cue(first.song, first.seed, false)
+
+// the page hosting the iframe can switch the playlist or song by changing the hash
+async function onHash() {
+  const hash = location.hash.slice(1)
+  const next = resolve(await readHash(hash))
+  const playing = player.state === 'playing' || player.state === 'loading'
+  scene.value = next.scene
+  site.value = siteFor(hash)
+  plan.value = next.song
+  player.setFx(next.fx)
+  player.setGen(next.gen)
+  if (next.song) cue(next.song, next.seed, playing)
+  else player.reseed(next.seed)
+  refresh()
 }
 
 const st = shallowRef<PlayerState>('stopped')
-const plan = shallowRef<SongPlan | null>(song)
+const plan = shallowRef<SongPlan | null>(first.song)
 const elapsed = shallowRef(0)
 const analyser = shallowRef<AnalyserNode | null>(null)
 function refresh() {
@@ -39,10 +65,8 @@ function refresh() {
 }
 player.onChange = refresh
 
-const hue = computed(() => SCENE_MAP[share.scene ?? '']?.hue ?? plan.value?.hue ?? 28)
+const hue = computed(() => SCENE_MAP[scene.value]?.hue ?? plan.value?.hue ?? 28)
 watch(hue, (h) => document.documentElement.style.setProperty('--hue', String(h)), { immediate: true })
-/** the full site, with the same playlist or song */
-const site = new URL(props.hash ? `./#${props.hash}` : './', location.href).href
 
 async function toggle() {
   if (player.state === 'playing') await player.pause()
@@ -50,8 +74,14 @@ async function toggle() {
   refresh()
 }
 let tick = 0
-onMounted(() => (tick = window.setInterval(refresh, 250)))
-onBeforeUnmount(() => clearInterval(tick))
+onMounted(() => {
+  tick = window.setInterval(refresh, 250)
+  window.addEventListener('hashchange', onHash)
+})
+onBeforeUnmount(() => {
+  clearInterval(tick)
+  window.removeEventListener('hashchange', onHash)
+})
 </script>
 
 <template>

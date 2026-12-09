@@ -123,9 +123,18 @@ export function shareLink(seed: number): string {
   return `${siteUrl()}#${encodeShare(sharePayload(seed))}`
 }
 
+const songHash = (plan: SongPlan, seed: number) => encodeSong({ ...sharePayload(seed), plan: toRaw(plan) })
+
 /** a link to one exact song (its full plan), plus the settings so the radio carries on from its playlist */
 export async function songLink(plan: SongPlan, seed = plan.playlistSeed ?? state.seed): Promise<string> {
-  return `${siteUrl()}#${await encodeSong({ ...sharePayload(seed), plan: toRaw(plan) })}`
+  return `${siteUrl()}#${await songHash(plan, seed)}`
+}
+
+/** HTML to embed the mini player (embed.html) with this playlist, or with one exact song when given */
+export async function embedCode(seed: number, plan?: SongPlan): Promise<string> {
+  const hash = plan ? await songHash(plan, plan.playlistSeed ?? seed) : encodeShare(sharePayload(seed))
+  const src = new URL(`embed.html#${hash}`, siteUrl()).href
+  return `<iframe src="${src}" width="480" height="160" style="border:0;border-radius:14px" allow="autoplay" title="lofigen"></iframe>`
 }
 
 export function resetDefaults() {

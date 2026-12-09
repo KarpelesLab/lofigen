@@ -5,8 +5,17 @@ import { fmt } from '../engine/exporter'
 import type { SongPlan } from '../engine/types'
 import { favs, removeFav, songLink } from '../store'
 
-defineProps<{ dl: Record<number, number | 'done'>; playing: SongPlan | null }>()
-const emit = defineEmits<{ play: [plans: SongPlan[]]; download: [plan: SongPlan] }>()
+defineProps<{ dl: Record<number, number | 'done'>; playing: SongPlan | null; embedded: number | 'list' | null }>()
+const emit = defineEmits<{ play: [plans: SongPlan[]]; download: [plan: SongPlan]; embed: [plan: SongPlan]; prerender: [plan: SongPlan] }>()
+
+const CODE = '</>'
+// resting on ▶ starts rendering that song, so a click plays it almost at once
+let hover = 0
+const warm = (p: SongPlan) => {
+  clearTimeout(hover)
+  hover = window.setTimeout(() => emit('prerender', p), 150)
+}
+const cool = () => clearTimeout(hover)
 
 const copied = ref<number | null>(null)
 async function copy(p: SongPlan) {
@@ -45,8 +54,9 @@ function playAll(shuffle: boolean) {
           <span class="ht">{{ f.title }}</span>
           <span class="hm">{{ f.style }} · {{ fmt(f.plan.musicLen) }} · kept {{ day(f.at) }}</span>
           <span class="acts">
-            <button class="btn small ghost" title="Play this song now" @click="emit('play', [f.plan])">▶</button>
+            <button class="btn small ghost" title="Play this song now" @pointerenter="warm(f.plan)" @pointerleave="cool" @click="emit('play', [f.plan])">▶</button>
             <button class="btn small ghost" title="Copy a link to this exact song" @click="copy(f.plan)">{{ copied === f.plan.seed ? '✓' : '🔗' }}</button>
+            <button class="btn small ghost" title="Copy the HTML of a mini player with this song, to put on a web page" @click="emit('embed', f.plan)">{{ embedded === f.plan.seed ? '✓' : CODE }}</button>
             <button class="btn small ghost" title="Download" :disabled="typeof dl[f.plan.seed] === 'number'" @click="emit('download', f.plan)">
               {{ typeof dl[f.plan.seed] === 'number' ? Math.round((dl[f.plan.seed] as number) * 100) + '%' : dl[f.plan.seed] === 'done' ? '✓' : '⤓' }}
             </button>

@@ -16,7 +16,7 @@ import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
 import { STYLES, STYLE_MAP } from './engine/styles'
 import { NOTE_NAMES } from './engine/theory'
 import type { Layers, SongPlan, StyleId } from './engine/types'
-import { effectiveFx, favs, isFav, linkedSong, liveGen, randomSeed, resetDefaults, sceneActive, shareLink, songLink, state, surprise, toggleFav } from './store'
+import { effectiveFx, embedCode, favs, isFav, linkedSong, liveGen, randomSeed, resetDefaults, sceneActive, shareLink, songLink, state, surprise, toggleFav } from './store'
 import { SCENE_MAP } from './scenes'
 
 const player = new LivePlayer(liveGen(), effectiveFx(state.seed), state.seed)
@@ -217,6 +217,15 @@ async function share() {
   shared.value = true
   setTimeout(() => (shared.value = false), 1800)
 }
+/** copy the mini-player <iframe> for the playlist (or one song): `embedded` remembers what was copied, for the ✓ */
+const CODE = '</>'
+const embedded = ref<number | 'list' | null>(null)
+async function copyEmbed(p?: SongPlan) {
+  await navigator.clipboard.writeText(await embedCode(player.seed, p))
+  const k = p ? p.seed : 'list'
+  embedded.value = k
+  setTimeout(() => embedded.value === k && (embedded.value = null), 1800)
+}
 function newSeed() {
   state.seed = randomSeed()
   player.reseed(state.seed)
@@ -329,6 +338,7 @@ onBeforeUnmount(() => {
     <nav>
       <ShareCard :plan="plan" :seed="ui.seed" />
       <button class="btn small ghost" @click="share">{{ shared ? 'link copied ✓' : 'share this vibe' }}</button>
+      <button class="btn small ghost" title="Copy the HTML of a mini player with this playlist, to put on a web page" @click="copyEmbed()">{{ embedded === 'list' ? 'embed code copied ✓' : `${CODE} embed` }}</button>
       <button class="btn small ghost" title="Report a bug or suggest an idea on GitHub (pre-filled with the current song and settings)" @click="openIssue('bug')">feedback</button>
       <a class="btn small ghost" href="https://github.com/KarpelesLab/lofigen" target="_blank" rel="noopener">source</a>
     </nav>
@@ -483,7 +493,7 @@ onBeforeUnmount(() => {
 
       <div class="col">
         <ExportPanel :live-seed="player.seed" />
-        <Favorites :dl="songDl" :playing="np?.plan ?? null" @play="playGiven" @download="downloadSong" />
+        <Favorites :dl="songDl" :playing="np?.plan ?? null" :embedded="embedded" @play="playGiven" @download="downloadSong" @embed="copyEmbed" @prerender="(p: SongPlan) => player.prerender(p)" />
         <section v-if="ui.history.length" class="panel history">
           <h2>Played</h2>
           <p class="hint">Liked one? Save it (in the format picked under <em>Take it home</em>), or ♡ it from the player for more like it.</p>
@@ -496,6 +506,7 @@ onBeforeUnmount(() => {
               <span class="acts">
                 <button class="btn small ghost" :class="{ on: isFav(p) }" title="Keep on your station" @click="toggleFav(p)">{{ isFav(p) ? '♥' : '♡' }}</button>
                 <button class="btn small ghost" title="Copy a link to this exact song" @click="copySongLink(p)">{{ linked === p.seed ? '✓' : '🔗' }}</button>
+                <button class="btn small ghost" title="Copy the HTML of a mini player with this song, to put on a web page" @click="copyEmbed(p)">{{ embedded === p.seed ? '✓' : CODE }}</button>
                 <button class="btn small ghost" :disabled="typeof songDl[p.seed] === 'number'" @click="downloadSong(p)">
                   {{ typeof songDl[p.seed] === 'number' ? Math.round((songDl[p.seed] as number) * 100) + '%' : songDl[p.seed] === 'done' ? '✓ saved' : '⤓ save' }}
                 </button>
@@ -514,7 +525,8 @@ onBeforeUnmount(() => {
   <footer>
     <span
       >Synthesized with the Web Audio API · no samples, no servers. Something sounds off?
-      <a href="#" @click.prevent="openIssue('bug')">report a bug</a> · <a href="#" @click.prevent="openIssue('idea')">suggest an idea</a></span
+      <a href="#" @click.prevent="openIssue('bug')">report a bug</a> · <a href="#" @click.prevent="openIssue('idea')">suggest an idea</a> ·
+      <a href="./#tune" title="The listening lab: blind A/B choices that tune the instruments by ear">help tune the sound →</a></span
     >
     <span class="mono">space = play/pause · n = next · l = more like this · k r f b s d t = jam</span>
   </footer>
