@@ -687,13 +687,19 @@ export class Instruments {
     amp.gain.setValueAtTime(0, t)
     amp.gain.linearRampToValueAtTime(pk, t + P.a)
     // prompt sound, then the long aftersound
-    amp.gain.setTargetAtTime(pk * 0.5, t + P.a, 0.09)
+    amp.gain.setTargetAtTime(pk * 0.52, t + P.a, 0.09)
     amp.gain.setTargetAtTime(0, Math.min(t + 0.2, off), dec)
     amp.gain.setTargetAtTime(0, off, P.rel)
     const stop = off + 0.5
-    // velocity -> brightness: harder hits open the filter further
+    // velocity -> brightness: harder hits open the filter further; it closes fast
+    // (the prompt sound), then keeps closing slowly through the aftersound, so the
+    // partials above it keep fading faster than the ones below
     const lp = this.filter('lowpass', Math.min(16000, (f * (3 + 7 * v * v) + 400) * br * P.lp), 0.5)
-    lp.frequency.setTargetAtTime((f * 1.6 + 300) * (k === 2 ? 0.75 : 1), t, 0.35 * P.dec)
+    const fk = k === 2 ? 0.75 : 1
+    // (slow sweeps: control rate is plenty, and per-sample coefficients are costly)
+    lp.frequency.automationRate = 'k-rate'
+    lp.frequency.setTargetAtTime((f * 1.6 + 300) * fk, t, 0.35 * P.dec)
+    lp.frequency.setTargetAtTime((f * 0.9 + 60) * fk, t + 0.5 * P.dec, dec * 0.7)
     // unison strings, slightly apart (wide for honky-tonk)
     const u = dt * 0.22 * P.uni
     // the full string is pulled sharp by stiffness (more up the keyboard), so its upper
@@ -995,10 +1001,31 @@ export class Instruments {
       // choir: two glottal sources (a section, not a soloist) through wide formants
       const k = kpPick(va, 3)
       peak(2.6)
-      // (no vibrato: the sources drift against each other like a section; the second
-      // sings an octave up, so the pair never beats down to silence)
+      // the sources drift against each other like a section; the second sings an
+      // octave up, so the pair never beats down to silence
       const o1 = this.osc('glottal', f * kpCents(-dt * 0.35), t, stop)
       const o2 = this.osc('glottal', f * 2 * kpCents(dt * 0.35), t, stop)
+      // a gentle vibrato that settles in after the onset, each note at its own rate (so
+      // the chord's voices don't pulse together) and the octave voice a touch faster.
+      // An automation curve on detune at control rate: no extra nodes per note
+      if (d > 0.6) {
+        const t0 = t + 0.25
+        const r = 4.6 + 1.1 * this.kpHash(ev.m, t, 3)
+        const cents = 9 + 7 * T.character
+        const ramp = Math.min(1.2, d * 0.5)
+        const CPS = 100 // curve points per second
+        const n = Math.ceil((stop - t0) * CPS) + 1
+        ;[o1, o2].forEach((o, i) => {
+          const c = new Float32Array(n)
+          const w = 2 * Math.PI * r * (1 + 0.045 * i)
+          for (let j = 0; j < n; j++) {
+            const x = j / CPS
+            c[j] = cents * (1 - 0.2 * i) * Math.min(1, x / ramp) * Math.sin(w * x)
+          }
+          o.detune.automationRate = 'k-rate'
+          o.detune.setValueCurveAtTime(c, t0, (n - 1) / CPS)
+        })
+      }
       const v1 = KP_CHOIR[k === 0 ? 0 : 1]
       const v2 = KP_CHOIR[k === 1 ? 1 : 0]
       const glide = Math.min(3, Math.max(a, d * 0.7))
