@@ -68,6 +68,24 @@ function sleepTick() {
 }
 const sleepLabel = computed(() => (sleepAt.value ? `☾ ${fmt(sleepLeft.value)}` : '☾ timer'))
 
+// bug reports / requests: a new GitHub issue pre-filled with what's needed to reproduce
+const ISSUES = 'https://github.com/KarpelesLab/lofigen/issues/new'
+function issueUrl(kind: 'bug' | 'idea') {
+  const p = plan.value
+  const lines = [
+    kind === 'bug' ? '**What happened / what sounds wrong:**\n\n\n**What you expected:**\n\n' : '**Idea or request:**\n\n',
+    '---',
+    p ? `Song #${p.index + 1}: *${p.title}* (${p.styleName}, ${keyLabel(p)}, ${Math.round(p.bpm)} bpm, ${p.keys}/${p.lead}/${p.bass}) at ${fmt(np.value?.elapsed ?? 0)}` : 'Song: (nothing playing)',
+    `Settings: ${shareLink(player.seed)}`,
+    `Browser: ${navigator.userAgent}`,
+  ]
+  const q = new URLSearchParams({ title: kind === 'bug' ? '' : 'Idea: ', body: lines.join('\n'), labels: kind === 'bug' ? 'bug' : 'enhancement' })
+  return `${ISSUES}?${q}`
+}
+function openIssue(kind: 'bug' | 'idea') {
+  window.open(issueUrl(kind), '_blank', 'noopener')
+}
+
 function likeThis() {
   if (ui.pinned) player.pin(null)
   else if (plan.value) player.pin(plan.value)
@@ -255,6 +273,7 @@ onBeforeUnmount(() => {
     <nav>
       <ShareCard :plan="plan" :seed="ui.seed" />
       <button class="btn small ghost" @click="share">{{ shared ? 'link copied ✓' : 'share this vibe' }}</button>
+      <button class="btn small ghost" title="Report a bug or suggest an idea on GitHub (pre-filled with the current song and settings)" @click="openIssue('bug')">feedback</button>
       <a class="btn small ghost" href="https://github.com/KarpelesLab/lofigen" target="_blank" rel="noopener">source</a>
     </nav>
   </header>
@@ -425,7 +444,10 @@ onBeforeUnmount(() => {
   </main>
 
   <footer>
-    <span>Synthesized with the Web Audio API · no samples, no servers.</span>
+    <span
+      >Synthesized with the Web Audio API · no samples, no servers. Something sounds off?
+      <a href="#" @click.prevent="openIssue('bug')">report a bug</a> · <a href="#" @click.prevent="openIssue('idea')">suggest an idea</a></span
+    >
     <span class="mono">space = play/pause · n = next · l = more like this · k r f b s d t = jam</span>
   </footer>
 </template>

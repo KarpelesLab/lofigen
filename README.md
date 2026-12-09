@@ -23,6 +23,7 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 - **Background playback:** on phones the output goes through a hidden `<audio>` element (a real media session, with lock-screen title, artwork, position and play/pause/next). While the tab is hidden the player renders further ahead, so throttled timers can't starve the queue.
 - **More like this:** pin a song you like and the radio keeps writing new songs with the same instruments, groove and sound.
 - **Even loudness:** every song is normalized to a target integrated loudness (ITU-R BS.1770 LUFS), so a sub-heavy dub track and a bright chiptune sit at the same perceived volume.
+- **Feedback:** the *feedback* button (and the links in the footer) opens a GitHub issue pre-filled with the playing song, a link that reproduces your settings, and your browser, so a report about a sound can be traced back to the exact song.
 - **Seeds:** the same seed and settings always produce the same music. Share links carry both.
 - **Generated record labels:** the spinning record wears a label drawn from the song itself: a pattern per style (sunburst for jazz, perspective grid for outrun, a pixel sprite for 8-bit…), its colours, the title and style/key/tempo around the rim, and a catalog number from the seed. It cross-fades when the song changes.
 - **Now playing card:** one click makes a 1200×630 PNG of the current song (label art, title, style, key, tempo, seed, site address) to download or send through the system share sheet, and copies the share link.
