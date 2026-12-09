@@ -19,7 +19,7 @@ const WANT = 8
 /** loudness of the music in an excerpt (raw, before the master chain) */
 const LUFS = -14
 /** ambience bed levels, a bit above the radio's defaults so the detail is audible */
-const BED_GAIN = { vinyl: 0.7, fire: 0.5, waves: 0.5, rain: 0.5, night: 0.5 } as const
+const BED_GAIN = { vinyl: 0.7, fire: 0.5, waves: 0.5, rain: 0.5, night: 0.5, cafe: 0.5 } as const
 
 export interface Clip {
   music: AudioBuffer
