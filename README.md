@@ -119,6 +119,12 @@ npm test         # engine tests (FULL=1 for the exhaustive sweep)
 npm run build    # production build (deployed to GitHub Pages on every push to master)
 ```
 
+Sound-regression snapshot:
+
+- `scripts/sound-snapshot.json` holds a fingerprint of every layer of every style: one 30 s song per style (seed 7, 22.05 kHz), each layer rendered alone, with its level, spectral centroid, crest factor and a 6-band spectrum.
+- `npm test` re-renders a sample of the layers (all of them with `FULL=1`) and fails with a readable list of what moved past the tolerances (±1.5 dB level, ±15% centroid, ±3 dB crest, ±3 dB per band), e.g. `jazz/keys: level -20.2 -> -24.5 dB (-4.3)`.
+- When a sound change is intended, regenerate it and commit the JSON with the change: `npm run snapshot` (or `npx tsx scripts/snapshot.ts jazz,dub` for some styles only). It prints what moved against the previous snapshot. Regenerate after merging branches that touch the sound.
+
 Test and diagnostic helpers:
 
 ```sh

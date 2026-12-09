@@ -321,5 +321,25 @@ await test('café ambience: finite, levelled, seamless loop', async () => {
   assert.ok(Math.abs(L[0] - L[L.length - 1]) < 8 * d, `seam ${Math.abs(L[0] - L[L.length - 1])} vs mean step ${d}`)
 })
 
+await test(`sound snapshot: per-layer level, centroid, crest and bands match scripts/sound-snapshot.json${FULL ? '' : ' (sampled)'}`, async () => {
+  const { fingerprint, compare, loadSnapshot, LAYERS, TOL } = await import('./snapshot')
+  const snap = loadSnapshot()
+  const moved: string[] = []
+  let n = 0
+  for (const [i, id] of allStyles.entries()) {
+    const want = snap.styles[id]
+    if (!want) {
+      moved.push(`${id}: not in the snapshot`)
+      continue
+    }
+    // quick run: two layers per style, rotating so every layer is covered in several styles
+    const layers = FULL ? LAYERS : [LAYERS[i % 6], LAYERS[(i + 3) % 6]]
+    n += layers.length
+    moved.push(...compare(id, want, await fingerprint(id, layers)))
+  }
+  console.log(`      ${n} layer renders, tolerances ±${TOL.rms} dB level, ±${TOL.centroid * 100}% centroid, ±${TOL.crest} dB crest, ±${TOL.bands} dB per band`)
+  assert.ok(!moved.length, `the sound moved:\n  ${moved.join('\n  ')}\nif that was intended, regenerate the snapshot: npm run snapshot`)
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)
