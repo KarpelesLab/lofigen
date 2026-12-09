@@ -7,7 +7,6 @@
 // construction: events that run past the end wrap to the start, band noise is
 // addressed by sample index (a hash, not a stream), and every filter is
 // pre-warmed on the buffer's tail before the real pass.
-import { integratedLoudness } from './loudness'
 import { hashSeed, Rng } from './rng'
 import { TUNE, tuneSig } from './tuning'
 
@@ -32,6 +31,11 @@ function hn(i: number, seed: number): number {
   return (h | 0) / 2147483648
 }
 
+/** the Svf's prewarped frequency coefficient (cutoff capped at 0.45 sr) */
+function svfG(fc: number, sr: number): number {
+  return Math.tan((Math.PI * Math.min(fc, sr * 0.45)) / sr)
+}
+
 /** topology-preserving state variable filter: stable under fast cutoff changes */
 class Svf {
   private ic1 = 0
@@ -47,7 +51,7 @@ class Svf {
     this.tune(fc)
   }
   tune(fc: number) {
-    const g = Math.tan((Math.PI * Math.min(fc, this.sr * 0.45)) / this.sr)
+    const g = svfG(fc, this.sr)
     this.a1 = 1 / (1 + g * (g + this.k))
     this.a2 = g * this.a1
     this.a3 = g * this.a2
@@ -69,19 +73,42 @@ class Svf {
 
 type Mode = 'lp' | 'bp' | 'hp'
 
+/** Long passes over a whole bed run in chunks of this many samples through small kernel
+ *  functions: the JIT optimises those early and keeps them optimised, whereas one long
+ *  loop inside a big function mostly runs unoptimised the first time (when a bed is made). */
+const CHUNK = 4096
+
+/** [i0, i1) of b through f, written back (output `m`: 0 lp, 1 bp, 2 hp) if `write` */
+function svfRun(f: Svf, b: Buf, i0: number, i1: number, m: number, write: boolean) {
+  for (let i = i0; i < i1; i++) {
+    const lp = f.run(b[i])
+    if (write) b[i] = m === 0 ? lp : m === 1 ? f.bp : f.hp
+  }
+}
+
 /** in-place circular filter (state pre-warmed on the tail, so the loop stays seamless) */
 function circ(b: Buf, mode: Mode, fc: number, q: number, sr: number): Buf {
   const f = new Svf(sr, q, fc)
+  const m = mode === 'lp' ? 0 : mode === 'bp' ? 1 : 2
   const n = b.length
-  for (let i = Math.max(0, n - sr); i < n; i++) f.run(b[i])
-  for (let i = 0; i < n; i++) {
-    const lp = f.run(b[i])
-    b[i] = mode === 'lp' ? lp : mode === 'bp' ? f.bp : f.hp
-  }
+  for (let i = Math.max(0, n - sr); i < n; i += CHUNK) svfRun(f, b, i, Math.min(n, i + CHUNK), m, false)
+  for (let i = 0; i < n; i += CHUNK) svfRun(f, b, i, Math.min(n, i + CHUNK), m, true)
   return b
 }
 
-interface BandOpts {
+function addRun(dst: Buf, src: Buf, a: number, i0: number, i1: number) {
+  for (let i = i0; i < i1; i++) dst[i] += src[i] * a
+}
+
+/** dst += a * src */
+function addInto(dst: Buf, src: Buf, a = 1) {
+  for (let i = 0; i < dst.length; i += CHUNK) addRun(dst, src, a, i, Math.min(dst.length, i + CHUNK))
+}
+
+interface Band {
+  out: Buf
+  /** gain, one value per control block */
+  env: Float32Array
   seed: number
   mode: Mode
   /** cutoff/centre in Hz, constant or one value per control block */
@@ -91,38 +118,104 @@ interface BandOpts {
   hp?: number
 }
 
-/** Adds noise -> filter -> gain envelope (one value per control block) into `out`. */
-function band(out: Buf, env: Float32Array, sr: number, o: BandOpts) {
-  const n = out.length
-  const nc = env.length
-  const f = new Svf(sr, o.q ?? 0.707, typeof o.fc === 'number' ? o.fc : o.fc[0])
-  const fcs = typeof o.fc === 'number' ? null : o.fc
-  const ha = o.hp ? 1 - Math.exp((-TWO_PI * o.hp) / sr) : 0
-  const mode = o.mode === 'lp' ? 0 : o.mode === 'bp' ? 1 : 2
-  const seed = o.seed
-  let h1 = 0
-  let h2 = 0
-  const warm = Math.min(nc, Math.ceil(sr / CR))
-  for (let pass = 0; pass < 2; pass++) {
-    for (let k = pass ? 0 : nc - warm; k < nc; k++) {
-      if (fcs) f.tune(fcs[k])
-      let g = env[k]
-      const dg = (env[k + 1 < nc ? k + 1 : 0] - g) / CR
-      const i1 = Math.min(n, (k + 1) * CR)
-      for (let i = k * CR; i < i1; i++) {
-        let y = f.run(hn(i, seed))
-        if (mode === 1) y = f.bp
-        else if (mode === 2) y = f.hp
-        if (ha) {
-          h1 += ha * (y - h1)
-          y -= h1
-          h2 += ha * (y - h2)
-          y -= h2
-        }
-        if (pass) out[i] += y * g
-        g += dg
-      }
+/** one band's running state: its Svf (inlined) and the two one-pole high-pass stages */
+class Lane {
+  out: Buf
+  env: Float32Array
+  fcs: Float32Array | null
+  seed: number
+  mode: number
+  k: number
+  ha: number
+  a1 = 0
+  a2 = 0
+  a3 = 0
+  ic1 = 0
+  ic2 = 0
+  h1 = 0
+  h2 = 0
+  g = 0
+  dg = 0
+  constructor(b: Band, sr: number) {
+    this.out = b.out
+    this.env = b.env
+    this.fcs = typeof b.fc === 'number' ? null : b.fc
+    this.seed = b.seed
+    this.mode = b.mode === 'lp' ? 0 : b.mode === 'bp' ? 1 : 2
+    this.k = 1 / (b.q ?? 0.707)
+    this.ha = b.hp ? 1 - Math.exp((-TWO_PI * b.hp) / sr) : 0
+    this.tune(typeof b.fc === 'number' ? b.fc : b.fc[0], sr)
+  }
+  /** as Svf.tune */
+  tune(fc: number, sr: number) {
+    const g = svfG(fc, sr)
+    this.a1 = 1 / (1 + g * (g + this.k))
+    this.a2 = g * this.a1
+    this.a3 = g * this.a2
+  }
+  /** control block k: cutoff, and the gain ramp towards the next block (circular) */
+  block(k: number, sr: number) {
+    const nc = this.env.length
+    if (this.fcs) this.tune(this.fcs[k], sr)
+    this.g = this.env[k]
+    this.dg = (this.env[k + 1 < nc ? k + 1 : 0] - this.g) / CR
+  }
+}
+
+/** samples [i0, i1) of one band: hn() noise, the Svf, the optional high-pass, the gain
+ *  ramp, all inlined with the same arithmetic. Added to `out` if `write`. */
+function laneRun(s: Lane, i0: number, i1: number, write: boolean) {
+  const { out, seed, mode, k, ha, a1, a2, a3 } = s
+  let { ic1, ic2, h1, h2, g } = s
+  const dg = s.dg
+  for (let i = i0; i < i1; i++) {
+    let h = Math.imul(i ^ seed, 0x9e3779b1)
+    h ^= h >>> 15
+    h = Math.imul(h, 0x85ebca77)
+    h ^= h >>> 13
+    h = Math.imul(h, 0xc2b2ae3d)
+    h ^= h >>> 16
+    const x = (h | 0) / 2147483648
+    const v3 = x - ic2
+    const v1 = a1 * ic1 + a2 * v3
+    const v2 = ic2 + a2 * ic1 + a3 * v3
+    ic1 = 2 * v1 - ic1
+    ic2 = 2 * v2 - ic2
+    let y = mode === 0 ? v2 : mode === 1 ? v1 : x - k * v1 - v2
+    if (ha) {
+      h1 += ha * (y - h1)
+      y -= h1
+      h2 += ha * (y - h2)
+      y -= h2
     }
+    if (write) out[i] += y * g
+    g += dg
+  }
+  s.ic1 = ic1
+  s.ic2 = ic2
+  s.h1 = h1
+  s.h2 = h2
+  s.g = g
+}
+
+/**
+ * Adds noise -> filter -> gain envelope (one value per control block) into `out`, for
+ * each band in order. This is the hot loop of every bed, so it runs as a small kernel
+ * per control block (which the JIT optimises early and keeps optimised) rather than
+ * one long loop.
+ */
+function band(sr: number, ...bands: Band[]) {
+  for (const b of bands) {
+    const s = new Lane(b, sr)
+    const n = b.out.length
+    const nc = b.env.length
+    const warm = Math.min(nc, Math.ceil(sr / CR))
+    // pre-warm the filters on the tail, so the loop is seamless
+    for (let pass = 0; pass < 2; pass++)
+      for (let k = pass ? 0 : nc - warm; k < nc; k++) {
+        s.block(k, sr)
+        laneRun(s, k * CR, Math.min(n, (k + 1) * CR), pass === 1)
+      }
   }
 }
 
@@ -271,15 +364,13 @@ function genVinyl(rng: Rng, sr: number, n: number): [Buf, Buf] {
     swish[k] = 0.01 * s
     hiss[k] = 0.016 * (1 + 0.25 * s)
   }
-  band(mono, hiss, sr, { seed: 11, mode: 'lp', fc: 7500, q: 0.6, hp: 1200 })
-  band(mono, swish, sr, { seed: 12, mode: 'bp', fc: 900, q: 0.8 })
+  band(sr, { out: mono, env: hiss, seed: 11, mode: 'lp', fc: 7500, q: 0.6, hp: 1200 }, { out: mono, env: swish, seed: 12, mode: 'bp', fc: 900, q: 0.8 })
   // a little decorrelated hiss so it isn't dead centre
   const side = new Float32Array(nc).fill(0.004)
-  band(L, side, sr, { seed: 13, mode: 'lp', fc: 9000, hp: 2000 })
-  band(R, side, sr, { seed: 14, mode: 'lp', fc: 9000, hp: 2000 })
+  band(sr, { out: L, env: side, seed: 13, mode: 'lp', fc: 9000, hp: 2000 }, { out: R, env: side, seed: 14, mode: 'lp', fc: 9000, hp: 2000 })
   // low surface rumble
   const rum = new Float32Array(nc).fill(0.1)
-  band(mono, rum, sr, { seed: 15, mode: 'lp', fc: 30, q: 0.8, hp: 6 })
+  band(sr, { out: mono, env: rum, seed: 15, mode: 'lp', fc: 30, q: 0.8, hp: 6 })
 
   // ticks: unipolar decays (high-passed below) of varying sharpness
   const ticks = new Float32Array(n)
@@ -307,11 +398,9 @@ function genVinyl(rng: Rng, sr: number, n: number): [Buf, Buf] {
   const sp = rng.next() * rev
   for (let t = sp; t < dur; t += rev) tick(t + rng.normal(0, 0.0008), 0.45 * rng.range(0.85, 1), 0.00006)
   circ(ticks, 'hp', 300, 0.6, sr)
-  for (let i = 0; i < n; i++) mono[i] += ticks[i] * TUNE.crackle
-  for (let i = 0; i < n; i++) {
-    L[i] += mono[i]
-    R[i] += mono[i]
-  }
+  addInto(mono, ticks, TUNE.crackle)
+  addInto(L, mono)
+  addInto(R, mono)
   return [L, R]
 }
 
@@ -334,7 +423,7 @@ function genRain(rng: Rng, sr: number, n: number): [Buf, Buf] {
   ;[L, R].forEach((ch, c) => {
     const e = new Float32Array(nc)
     for (let k = 0; k < nc; k++) e[k] = 0.05 * I[k] * Math.exp(0.15 * rough[c][k])
-    band(ch, e, sr, { seed: 21 + c, mode: 'lp', fc: 5000, q: 0.5, hp: 400 })
+    band(sr, { out: ch, env: e, seed: 21 + c, mode: 'lp', fc: 5000, q: 0.5, hp: 400 })
   })
 
   // patter: thousands of tiny drops per second on hard ground, near and far
@@ -414,17 +503,13 @@ function genFire(rng: Rng, sr: number, n: number): [Buf, Buf] {
     roarFc[k] = 170 * Math.exp(0.25 * breath[k])
     whoosh[k] = 0.04 * Math.exp(0.5 * breath[k] + 0.4 * flick[k])
   }
-  band(mono, roar, sr, { seed: 31, mode: 'lp', fc: roarFc, q: 0.8, hp: 35 })
-  band(mono, whoosh, sr, { seed: 32, mode: 'bp', fc: 520, q: 0.7 })
-  for (let i = 0; i < n; i++) {
-    L[i] += mono[i]
-    R[i] += mono[i]
-  }
+  band(sr, { out: mono, env: roar, seed: 31, mode: 'lp', fc: roarFc, q: 0.8, hp: 35 }, { out: mono, env: whoosh, seed: 32, mode: 'bp', fc: 520, q: 0.7 })
+  addInto(L, mono)
+  addInto(R, mono)
   // gas hiss, with occasional sizzling spells (sap and moisture escaping)
   const hiss = new Float32Array(nc).fill(0.006)
   for (let t = rng.range(0, 6); t < dur; t += rng.range(5, 14)) hump(hiss, crs, t, rng.range(0.4, 1.5), rng.range(0.5, 1.5), rng.range(0.006, 0.016), rng.range(0, 1.5))
-  band(L, hiss, sr, { seed: 33, mode: 'lp', fc: 9000, q: 0.6, hp: 2800 })
-  band(R, hiss, sr, { seed: 34, mode: 'lp', fc: 9000, q: 0.6, hp: 2800 })
+  band(sr, { out: L, env: hiss, seed: 33, mode: 'lp', fc: 9000, q: 0.6, hp: 2800 }, { out: R, env: hiss, seed: 34, mode: 'lp', fc: 9000, q: 0.6, hp: 2800 })
   // a faint steam whistle now and then
   for (let w = rng.int(0, 3); w > 0; w--) {
     const t0 = rng.range(0, dur)
@@ -577,12 +662,15 @@ function genWaves(rng: Rng, sr: number, n: number): [Buf, Buf] {
       be[k] = 0.1 * Math.exp(0.25 * bedMod[k])
       he[k] = 0.02 * Math.exp(0.3 * bedMod[k] + 0.2 * rough2[k])
     }
-    // distant surf all along the beach: a low, steady roar and a faint hiss
-    band(ch, be, sr, { seed: 41 + c, mode: 'lp', fc: 320, q: 0.6, hp: 30 })
-    band(ch, he, sr, { seed: 43 + c, mode: 'lp', fc: 3000, q: 0.6, hp: 600 })
-    band(ch, swell[c], sr, { seed: 45 + c, mode: 'lp', fc: 220, q: 0.7, hp: 30 })
-    band(ch, ce, sr, { seed: 47 + c, mode: 'lp', fc: crashW, q: 0.6, hp: 120 })
-    band(ch, we, sr, { seed: 49 + c, mode: 'lp', fc: washW, q: 0.6, hp: 1300 })
+    band(
+      sr,
+      // distant surf all along the beach: a low, steady roar and a faint hiss
+      { out: ch, env: be, seed: 41 + c, mode: 'lp', fc: 320, q: 0.6, hp: 30 },
+      { out: ch, env: he, seed: 43 + c, mode: 'lp', fc: 3000, q: 0.6, hp: 600 },
+      { out: ch, env: swell[c], seed: 45 + c, mode: 'lp', fc: 220, q: 0.7, hp: 30 },
+      { out: ch, env: ce, seed: 47 + c, mode: 'lp', fc: crashW, q: 0.6, hp: 120 },
+      { out: ch, env: we, seed: 49 + c, mode: 'lp', fc: washW, q: 0.6, hp: 1300 },
+    )
   })
 
   // the fizz grains themselves: tiny high pings scattered across the stereo field
@@ -597,6 +685,37 @@ function genWaves(rng: Rng, sr: number, n: number): [Buf, Buf] {
 
 // ---------------------------------------------------------------- summer night
 
+/** one control block of a tree cricket's trill from i0: carrier (c1, s1) gated by the
+ *  pulse phasor (c2, s2), both rotated per sample */
+function trillRun(L: Buf, R: Buf, i0: number, e: number, c1: number, s1: number, c2: number, s2: number, wc: number, ws: number, rc: number, rs: number, gl: number, gr: number) {
+  for (let i = i0; i < i0 + CR; i++) {
+    const pulse = s2 > 0 ? s2 * s2 : 0
+    const v = e * pulse * s1 * (1 + 0.12 * c1) // + a touch of 2nd harmonic
+    L[i] += v * gl
+    R[i] += v * gr
+    const c = c1 * wc - s1 * ws
+    s1 = s1 * wc + c1 * ws
+    c1 = c
+    const d = c2 * rc - s2 * rs
+    s2 = s2 * rc + c2 * rs
+    c2 = d
+  }
+}
+
+/** one pulse of a field cricket's chirp: N samples from i0 (wrapping), pitch sagging 3% */
+function chirpPulse(L: Buf, R: Buf, i0: number, N: number, a: number, f: number, sr: number, gl: number, gr: number) {
+  const n = L.length
+  let ph = 0
+  for (let m = 0; m < N; m++) {
+    const x = m / N
+    ph += (TWO_PI * f * (1 - 0.03 * x)) / sr
+    const v = a * Math.sin(Math.PI * x) ** 1.5 * (Math.sin(ph) + 0.08 * Math.sin(2 * ph))
+    const k = (i0 + m) % n
+    L[k] += v * gl
+    R[k] += v * gr
+  }
+}
+
 function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
   const nc = n / CR
   const crs = sr / CR
@@ -608,8 +727,7 @@ function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
   const am = wobble(rng, nc, crs, 0.05)
   const air = new Float32Array(nc)
   for (let k = 0; k < nc; k++) air[k] = 0.03 * Math.exp(0.3 * am[k])
-  band(L, air, sr, { seed: 61, mode: 'lp', fc: 500, q: 0.6, hp: 50 })
-  band(R, air, sr, { seed: 62, mode: 'lp', fc: 500, q: 0.6, hp: 50 })
+  band(sr, { out: L, env: air, seed: 61, mode: 'lp', fc: 500, q: 0.6, hp: 50 }, { out: R, env: air, seed: 62, mode: 'lp', fc: 500, q: 0.6, hp: 50 })
 
   // tree crickets far off: a soft continuous trill that swells and fades.
   // Whole numbers of cycles per loop keep the loop point seamless.
@@ -625,24 +743,8 @@ function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
     const rc = Math.cos((TWO_PI * rate) / sr)
     const rs = Math.sin((TWO_PI * rate) / sr)
     for (let k = 0; k < nc; k++) {
-      const e = amp * Math.exp(0.7 * sw[k])
       const t0 = (k * CR) / sr
-      let c1 = Math.cos(TWO_PI * f * t0)
-      let s1 = Math.sin(TWO_PI * f * t0)
-      let c2 = Math.cos(TWO_PI * rate * t0)
-      let s2 = Math.sin(TWO_PI * rate * t0)
-      for (let i = k * CR; i < (k + 1) * CR; i++) {
-        const pulse = s2 > 0 ? s2 * s2 : 0
-        const v = e * pulse * s1 * (1 + 0.12 * c1) // + a touch of 2nd harmonic
-        L[i] += v * gl
-        R[i] += v * gr
-        const c = c1 * wc - s1 * ws
-        s1 = s1 * wc + c1 * ws
-        c1 = c
-        const d = c2 * rc - s2 * rs
-        s2 = s2 * rc + c2 * rs
-        c2 = d
-      }
+      trillRun(L, R, k * CR, amp * Math.exp(0.7 * sw[k]), Math.cos(TWO_PI * f * t0), Math.sin(TWO_PI * f * t0), Math.cos(TWO_PI * rate * t0), Math.sin(TWO_PI * rate * t0), wc, ws, rc, rs, gl, gr)
     }
   }
 
@@ -665,17 +767,7 @@ function genNight(rng: Rng, sr: number, n: number): [Buf, Buf] {
       if (!active) continue
       const a = amp * rng.range(0.8, 1)
       for (let j = 0; j < pulses; j++) {
-        const i0 = Math.floor((t + j * (pl + pg)) * sr)
-        const N = Math.floor(pl * sr)
-        let ph = 0
-        for (let m = 0; m < N; m++) {
-          const x = m / N
-          ph += (TWO_PI * f * (1 - 0.03 * x)) / sr
-          const v = a * Math.sin(Math.PI * x) ** 1.5 * (Math.sin(ph) + 0.08 * Math.sin(2 * ph))
-          const k = (i0 + m) % n
-          L[k] += v * gl
-          R[k] += v * gr
-        }
+        chirpPulse(L, R, Math.floor((t + j * (pl + pg)) * sr), Math.floor(pl * sr), a, f, sr, gl, gr)
       }
     }
   }
@@ -765,55 +857,185 @@ function talk(L: Buf, R: Buf, rng: Rng, sr: number, t0: number, sp: Talker, syl:
   const ga = 1 - Math.exp(-1 / (0.03 * bs))
   for (const c of [f0, ...F]) for (let j = 1; j <= nb; j++) c[j] = c[j - 1] + ga * (c[j] - c[j - 1])
 
-  const Q = [5, 9, 12]
-  const G = [1 / 5, 0.6 / 9, 0.3 / 12]
-  const fl = Q.map((q) => new Svf(sr, q, 1000))
-  const fr = new Svf(sr, 1.5, 4000)
-  const la = 1 - Math.exp((-TWO_PI * lpf) / sr)
-  const ta = 1 - Math.exp((-TWO_PI * 1800) / sr)
-  const [gl, gr] = pan(p)
-  const seed = rng.int(0, 1 << 30)
+  const v = new Voice(sr, lpf, p, rng.int(0, 1 << 30), sp.br)
   const jit = rng.int(0, 1 << 20)
-  let ph = rng.next()
-  let tl = 0
-  let lp = 0
+  v.ph = rng.next()
   let o = ((Math.floor(t0 * sr) % n) + n) % n
   for (let b = 0; b < nb; b++) {
-    for (let f = 0; f < 3; f++) fl[f].tune(Math.min(F[f][b], 0.45 * sr))
-    fr.tune(fcn[b])
-    let a = av[b] * g
-    const da = (av[b + 1] * g - a) / CR
-    let h = asp[b] * g
-    const dh = (asp[b + 1] * g - h) / CR
-    let z = an[b] * g
-    const dz = (an[b + 1] * g - z) / CR
+    v.a = av[b] * g
+    v.da = (av[b + 1] * g - v.a) / CR
+    v.h = asp[b] * g
+    v.dh = (asp[b + 1] * g - v.h) / CR
+    v.z = an[b] * g
+    v.dz = (an[b + 1] * g - v.z) / CR
+    v.tune(F[0][b], F[1][b], F[2][b], fcn[b], v.z !== 0 || v.dz !== 0)
     // a little pitch jitter per block
-    const inc = (f0[b] * (1 + 0.004 * hn(b, jit))) / sr
-    const br = sp.br
-    const fric = z !== 0 || dz !== 0
-    for (let i = 0; i < CR; i++, o = o + 1 < n ? o + 1 : 0) {
-      ph += inc
-      if (ph >= 1) ph -= 1
-      tl += ta * (2 * ph - 1 - tl)
-      const nz = hn(b * CR + i, seed)
-      const src = (tl + br * nz) * a + nz * h
-      fl[0].run(src)
-      fl[1].run(src)
-      fl[2].run(src)
-      let y = fl[0].bp * G[0] + fl[1].bp * G[1] + fl[2].bp * G[2]
-      if (fric) {
-        fr.run(nz)
-        y += fr.bp * (z / 1.5)
-      }
-      lp += la * (y - lp)
-      L[o] += lp * gl
-      R[o] += lp * gr
-      a += da
-      h += dh
-      z += dz
-    }
+    v.inc = (f0[b] * (1 + 0.004 * hn(b, jit))) / sr
+    voiceRun(v, L, R, o, b * CR)
+    o = (o + CR) % n
   }
   return nb / bs
+}
+
+/** the talker's source-filter voice: three formant Svfs, the fricative Svf, and the
+ *  per-block levels; each Svf is inlined (same arithmetic) as fields here */
+class Voice {
+  sr: number
+  // formant filters (Q 5, 9, 12) and the fricative band (Q 1.5): coefficients and states
+  k0 = 1 / 5
+  k1 = 1 / 9
+  k2 = 1 / 12
+  kf = 1 / 1.5
+  p0 = 0
+  q0 = 0
+  r0 = 0
+  p1 = 0
+  q1 = 0
+  r1 = 0
+  p2 = 0
+  q2 = 0
+  r2 = 0
+  pf = 0
+  qf = 0
+  rf = 0
+  s0 = 0
+  t0 = 0
+  s1 = 0
+  t1 = 0
+  s2 = 0
+  t2 = 0
+  sf = 0
+  tf = 0
+  la: number
+  ta: number
+  gl: number
+  gr: number
+  seed: number
+  br: number
+  ph = 0
+  tl = 0
+  lp = 0
+  a = 0
+  da = 0
+  h = 0
+  dh = 0
+  z = 0
+  dz = 0
+  inc = 0
+  constructor(sr: number, lpf: number, p: number, seed: number, br: number) {
+    this.sr = sr
+    this.la = 1 - Math.exp((-TWO_PI * lpf) / sr)
+    this.ta = 1 - Math.exp((-TWO_PI * 1800) / sr)
+    ;[this.gl, this.gr] = pan(p)
+    this.seed = seed
+    this.br = br
+  }
+  // the cutoffs the coefficients are for: formants settle on each vowel and the
+  // fricative band holds for a syllable, so most blocks don't need new ones
+  c0 = -1
+  c1 = -1
+  c2 = -1
+  cf = -1
+  /** as Svf.tune for each filter (the fricative band only if it sounds) */
+  tune(f0: number, f1: number, f2: number, ff: number, fric: boolean) {
+    const sr = this.sr
+    let g = 0
+    if (f0 !== this.c0) {
+      this.c0 = f0
+      g = svfG(Math.min(f0, 0.45 * sr), sr)
+      this.p0 = 1 / (1 + g * (g + this.k0))
+      this.q0 = g * this.p0
+      this.r0 = g * this.q0
+    }
+    if (f1 !== this.c1) {
+      this.c1 = f1
+      g = svfG(Math.min(f1, 0.45 * sr), sr)
+      this.p1 = 1 / (1 + g * (g + this.k1))
+      this.q1 = g * this.p1
+      this.r1 = g * this.q1
+    }
+    if (f2 !== this.c2) {
+      this.c2 = f2
+      g = svfG(Math.min(f2, 0.45 * sr), sr)
+      this.p2 = 1 / (1 + g * (g + this.k2))
+      this.q2 = g * this.p2
+      this.r2 = g * this.q2
+    }
+    if (fric && ff !== this.cf) {
+      this.cf = ff
+      g = svfG(ff, sr)
+      this.pf = 1 / (1 + g * (g + this.kf))
+      this.qf = g * this.pf
+      this.rf = g * this.qf
+    }
+  }
+}
+
+const G0 = 1 / 5
+const G1 = 0.6 / 9
+const G2 = 0.3 / 12
+
+/** one control block of a voice: glottal pulse + aspiration through the formants,
+ *  fricative noise, a one-pole low-pass, added to L/R from o (wrapping) */
+function voiceRun(v: Voice, L: Buf, R: Buf, o: number, j0: number) {
+  const n = L.length
+  const { p0, q0, r0, p1, q1, r1, p2, q2, r2, pf, qf, rf, la, ta, gl, gr, seed, br, inc, da, dh, dz } = v
+  let { s0, t0, s1, t1, s2, t2, sf, tf, ph, tl, lp, a, h, z } = v
+  const fric = z !== 0 || dz !== 0
+  for (let i = 0; i < CR; i++, o = o + 1 < n ? o + 1 : 0) {
+    ph += inc
+    if (ph >= 1) ph -= 1
+    tl += ta * (2 * ph - 1 - tl)
+    let hh = Math.imul((j0 + i) ^ seed, 0x9e3779b1)
+    hh ^= hh >>> 15
+    hh = Math.imul(hh, 0x85ebca77)
+    hh ^= hh >>> 13
+    hh = Math.imul(hh, 0xc2b2ae3d)
+    hh ^= hh >>> 16
+    const nz = (hh | 0) / 2147483648
+    const src = (tl + br * nz) * a + nz * h
+    let v3 = src - t0
+    const b0 = p0 * s0 + q0 * v3
+    let v2 = t0 + q0 * s0 + r0 * v3
+    s0 = 2 * b0 - s0
+    t0 = 2 * v2 - t0
+    v3 = src - t1
+    const b1 = p1 * s1 + q1 * v3
+    v2 = t1 + q1 * s1 + r1 * v3
+    s1 = 2 * b1 - s1
+    t1 = 2 * v2 - t1
+    v3 = src - t2
+    const b2 = p2 * s2 + q2 * v3
+    v2 = t2 + q2 * s2 + r2 * v3
+    s2 = 2 * b2 - s2
+    t2 = 2 * v2 - t2
+    let y = b0 * G0 + b1 * G1 + b2 * G2
+    if (fric) {
+      v3 = nz - tf
+      const bf = pf * sf + qf * v3
+      v2 = tf + qf * sf + rf * v3
+      sf = 2 * bf - sf
+      tf = 2 * v2 - tf
+      y += bf * (z / 1.5)
+    }
+    lp += la * (y - lp)
+    L[o] += lp * gl
+    R[o] += lp * gr
+    a += da
+    h += dh
+    z += dz
+  }
+  v.s0 = s0
+  v.t0 = t0
+  v.s1 = s1
+  v.t1 = t1
+  v.s2 = s2
+  v.t2 = t2
+  v.sf = sf
+  v.tf = tf
+  v.ph = ph
+  v.tl = tl
+  v.lp = lp
 }
 
 /** a struck ceramic or metal object: a contact tick and a few inharmonic modes */
@@ -823,42 +1045,158 @@ function clink(L: Buf, R: Buf, rng: Rng, sr: number, t: number, amp: number, f: 
   ratios.forEach((r, m) => ping(L, R, i0, (amp * rng.range(0.5, 1)) / (1 + 0.6 * m), f * r * rng.range(0.98, 1.02), (tau / (1 + 0.8 * m)) * rng.range(0.8, 1.2), sr, p))
 }
 
+/** a Schroeder room's state: four damped combs into two allpasses */
+class Room {
+  c0: Float32Array
+  c1: Float32Array
+  c2: Float32Array
+  c3: Float32Array
+  a0: Float32Array
+  a1: Float32Array
+  i0 = 0
+  i1 = 0
+  i2 = 0
+  i3 = 0
+  j0 = 0
+  j1 = 0
+  // damping states
+  d0 = 0
+  d1 = 0
+  d2 = 0
+  d3 = 0
+  f0: number
+  f1: number
+  f2: number
+  f3: number
+  damp: number
+  constructor(sr: number, rt: number, damp: number, spread: number) {
+    const s = sr / 44100
+    const cl = [1116, 1188, 1277, 1356].map((d) => Math.round((d + spread) * s))
+    const al = [556, 341].map((d) => Math.round((d + spread) * s))
+    ;[this.c0, this.c1, this.c2, this.c3] = cl.map((d) => new Float32Array(d))
+    ;[this.f0, this.f1, this.f2, this.f3] = cl.map((d) => 10 ** ((-3 * d) / (rt * sr)))
+    ;[this.a0, this.a1] = al.map((d) => new Float32Array(d))
+    this.damp = damp
+  }
+}
+
+/** [i0, i1) of x through the room, into y if `write` */
+function roomRun(s: Room, x: Buf, y: Buf, i0: number, i1: number, write: boolean) {
+  const { c0, c1, c2, c3, a0, a1, f0, f1, f2, f3, damp } = s
+  let { i0: k0, i1: k1, i2: k2, i3: k3, j0, j1, d0, d1, d2, d3 } = s
+  for (let i = i0; i < i1; i++) {
+    const v = x[i] * 0.25
+    let o = 0
+    let d = c0[k0]
+    d0 = d + damp * (d0 - d)
+    c0[k0] = v + d0 * f0
+    if (++k0 >= c0.length) k0 = 0
+    o += d
+    d = c1[k1]
+    d1 = d + damp * (d1 - d)
+    c1[k1] = v + d1 * f1
+    if (++k1 >= c1.length) k1 = 0
+    o += d
+    d = c2[k2]
+    d2 = d + damp * (d2 - d)
+    c2[k2] = v + d2 * f2
+    if (++k2 >= c2.length) k2 = 0
+    o += d
+    d = c3[k3]
+    d3 = d + damp * (d3 - d)
+    c3[k3] = v + d3 * f3
+    if (++k3 >= c3.length) k3 = 0
+    o += d
+    d = a0[j0]
+    a0[j0] = o + 0.5 * d
+    o = d - 0.5 * o
+    if (++j0 >= a0.length) j0 = 0
+    d = a1[j1]
+    a1[j1] = o + 0.5 * d
+    o = d - 0.5 * o
+    if (++j1 >= a1.length) j1 = 0
+    if (write) y[i] = o
+  }
+  s.i0 = k0
+  s.i1 = k1
+  s.i2 = k2
+  s.i3 = k3
+  s.j0 = j0
+  s.j1 = j1
+  s.d0 = d0
+  s.d1 = d1
+  s.d2 = d2
+  s.d3 = d3
+}
+
 /** diffuse room: four damped combs into two allpasses (Schroeder), pre-warmed on the tail so it loops */
 function room(x: Buf, sr: number, rt: number, damp: number, spread: number): Buf {
   const n = x.length
   const y = new Float32Array(n)
-  const s = sr / 44100
-  const cl = [1116, 1188, 1277, 1356].map((d) => Math.round((d + spread) * s))
-  const al = [556, 341].map((d) => Math.round((d + spread) * s))
-  const cb = cl.map((d) => new Float32Array(d))
-  const fb = cl.map((d) => 10 ** ((-3 * d) / (rt * sr)))
-  const cf = new Float64Array(4)
-  const ab = al.map((d) => new Float32Array(d))
-  const ci = [0, 0, 0, 0]
-  const ai = [0, 0]
+  const s = new Room(sr, rt, damp, spread)
   const warm = Math.min(n, Math.ceil(rt * 1.2 * sr))
-  for (let pass = 0; pass < 2; pass++)
-    for (let i = pass ? 0 : n - warm; i < n; i++) {
-      const v = x[i] * 0.25
-      let o = 0
-      for (let c = 0; c < 4; c++) {
-        const b = cb[c]
-        const d = b[ci[c]]
-        cf[c] = d + damp * (cf[c] - d)
-        b[ci[c]] = v + cf[c] * fb[c]
-        if (++ci[c] >= b.length) ci[c] = 0
-        o += d
-      }
-      for (let a = 0; a < 2; a++) {
-        const b = ab[a]
-        const d = b[ai[a]]
-        b[ai[a]] = o + 0.5 * d
-        o = d - 0.5 * o
-        if (++ai[a] >= b.length) ai[a] = 0
-      }
-      if (pass) y[i] = o
-    }
+  for (let i = n - warm; i < n; i += CHUNK) roomRun(s, x, y, i, Math.min(n, i + CHUNK), false)
+  for (let i = 0; i < n; i += CHUNK) roomRun(s, x, y, i, Math.min(n, i + CHUNK), true)
   return y
+}
+
+
+/** the café's half-rate mix: w = 0.45 w + 1.4 r + d over [i0, i1) */
+function mixRun(w: Buf, r: Buf, d: Buf, i0: number, i1: number) {
+  for (let i = i0; i < i1; i++) w[i] = 0.45 * w[i] + 1.4 * r[i] + d[i]
+}
+
+/** back to full rate: 4-point midpoint interpolation of w (wrapping), added to o, over [i0, i1) of w */
+function upRun(o: Buf, w: Buf, i0: number, i1: number) {
+  const m = w.length
+  for (let i = i0; i < i1; i++) {
+    const a = w[i ? i - 1 : m - 1]
+    const b = w[i]
+    const c = w[i + 1 < m ? i + 1 : i + 1 - m]
+    const d = w[i + 2 < m ? i + 2 : i + 2 - m]
+    o[2 * i] += b
+    o[2 * i + 1] += (9 * (b + c) - a - d) / 16
+  }
+}
+
+/** one steam wand run (see genCafe) */
+interface Wand {
+  sr: number
+  N: number
+  str: number
+  i0: number
+  hi: Svf
+  lo: Svf
+  seed: number
+  rate: number
+  ws: number
+  ml: number
+  mr: number
+  ph: number
+}
+
+/** samples [j0, j1) of a steam wand run, to the dry full-rate L/R and the half-rate room sends */
+function wandRun(w: Wand, L: Buf, R: Buf, wL: Buf, wR: Buf, j0: number, j1: number) {
+  const { sr, N, str, i0, hi, lo, seed, rate, ws, ml, mr } = w
+  const n = L.length
+  let ph = w.ph
+  for (let j = j0; j < j1; j++) {
+    const x = j / N
+    const e = 0.1 * Math.min(1, j / (0.08 * sr)) * Math.min(1, (N - j) / (0.25 * sr))
+    const s = x < str ? 1 : Math.exp(-(x - str) * 12)
+    ph += (rate * (1 + 0.3 * hn(j >> 9, ws))) / sr
+    const chop = 0.35 + 0.65 * Math.max(0, Math.sin(TWO_PI * ph)) ** 2
+    const nz = hn(j, seed)
+    hi.run(nz)
+    lo.run(nz)
+    const v = e * (s * chop * hi.bp + (1 - s) * 0.8 * lo.bp + 0.25 * hi.hp)
+    const k = (i0 + j) % n
+    L[k] += 0.6 * v * ml
+    R[k] += 0.6 * v * mr
+    wL[k >> 1] += 0.5 * v * ml
+    wR[k >> 1] += 0.5 * v * mr
+  }
+  w.ph = ph
 }
 
 function genCafe(rng: Rng, sr: number, n: number): [Buf, Buf] {
@@ -884,10 +1222,9 @@ function genCafe(rng: Rng, sr: number, n: number): [Buf, Buf] {
     tone[k] = 0.18 * Math.exp(0.25 * am[k])
     air[k] = 0.012 * Math.exp(0.2 * am[k])
   }
-  band(dL, tone, hs, { seed: 71, mode: 'lp', fc: 220, q: 0.6, hp: 35 })
+  band(hs, { out: dL, env: tone, seed: 71, mode: 'lp', fc: 220, q: 0.6, hp: 35 })
   dR.set(dL)
-  band(dL, air, hs, { seed: 73, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 })
-  band(dR, air, hs, { seed: 74, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 })
+  band(hs, { out: dL, env: air, seed: 73, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 }, { out: dR, env: air, seed: 74, mode: 'lp', fc: 7000, q: 0.6, hp: 1500 })
 
   // tables of people talking: turns, pauses, now and then a laugh
   for (let tb = rng.int(5, 8); tb > 0; tb--) {
@@ -975,44 +1312,16 @@ function genCafe(rng: Rng, sr: number, n: number): [Buf, Buf] {
     const str = rng.range(0.25, 0.45) // the stretching part
     const N = Math.floor(len * sr)
     const i0 = Math.floor(t * sr)
-    const hi = new Svf(sr, 0.9, 5000)
-    const lo = new Svf(sr, 1.2, 1800)
-    const seed = rng.int(0, 1 << 30)
-    const rate = rng.range(7, 11)
-    const ws = rng.int(0, 1 << 20)
-    let ph = 0
-    for (let j = 0; j < N; j++) {
-      const x = j / N
-      const e = 0.1 * Math.min(1, j / (0.08 * sr)) * Math.min(1, (N - j) / (0.25 * sr))
-      const s = x < str ? 1 : Math.exp(-(x - str) * 12)
-      ph += (rate * (1 + 0.3 * hn(j >> 9, ws))) / sr
-      const chop = 0.35 + 0.65 * Math.max(0, Math.sin(TWO_PI * ph)) ** 2
-      const nz = hn(j, seed)
-      hi.run(nz)
-      lo.run(nz)
-      const v = e * (s * chop * hi.bp + (1 - s) * 0.8 * lo.bp + 0.25 * hi.hp)
-      const k = (i0 + j) % n
-      L[k] += 0.6 * v * ml
-      R[k] += 0.6 * v * mr
-      wL[k >> 1] += 0.5 * v * ml
-      wR[k >> 1] += 0.5 * v * mr
-    }
+    const w: Wand = { sr, N, str, i0, hi: new Svf(sr, 0.9, 5000), lo: new Svf(sr, 1.2, 1800), seed: rng.int(0, 1 << 30), rate: rng.range(7, 11), ws: rng.int(0, 1 << 20), ml, mr, ph: 0 }
+    for (let j = 0; j < N; j += 512) wandRun(w, L, R, wL, wR, j, Math.min(N, j + 512))
   }
 
   // the room: everything distant is mostly reverb, a little of it direct
   const rl = room(wL, hs, 0.9, 0.35, 0)
   const rr = room(wR, hs, 0.9, 0.35, 23)
   for (const [o, w, r, dr] of [[L, wL, rl, dL], [R, wR, rr, dR]]) {
-    for (let i = 0; i < m; i++) w[i] = 0.45 * w[i] + 1.4 * r[i] + dr[i]
-    // back to full rate: 4-point midpoint interpolation, wrapping
-    for (let i = 0; i < m; i++) {
-      const a = w[i ? i - 1 : m - 1]
-      const b = w[i]
-      const c = w[i + 1 < m ? i + 1 : i + 1 - m]
-      const d = w[i + 2 < m ? i + 2 : i + 2 - m]
-      o[2 * i] += b
-      o[2 * i + 1] += (9 * (b + c) - a - d) / 16
-    }
+    for (let i = 0; i < m; i += CHUNK) mixRun(w, r, dr, i, Math.min(m, i + CHUNK))
+    for (let i = 0; i < m; i += CHUNK) upRun(o, w, i, Math.min(m, i + CHUNK))
   }
   return [L, R]
 }
@@ -1032,14 +1341,186 @@ const AMB: Record<AmbienceId, { len: number; lufs: number; ceil: number; gen: (r
 
 const ambCache = new Map<string, [Buf, Buf]>()
 
-/** gently squash anything above `t` (never past `ceil`) so a stray pop can't spike the mix */
-function soft(b: Buf, t: number, ceil: number) {
-  const r = ceil - t
-  for (let i = 0; i < b.length; i++) {
+
+// ---------------------------------------------------------------- levelling
+//
+// Integrated loudness as in ./loudness (BS.1770: K-weighting, 400 ms blocks every
+// 100 ms, gated), same arithmetic, but fused into the passes over the bed and run in
+// small chunks: no temporary copies of the bed, and short kernels that the JIT
+// optimises early (one long loop over a whole bed mostly runs unoptimised on first use).
+
+/** filter states for both channels: the 20 Hz DC high-pass and the K-weighting */
+class LevelState {
+  // K-weighting: a high shelf, then the RLB high-pass (pyloudnorm's formulation)
+  b0: number
+  b1: number
+  b2: number
+  a1: number
+  a2: number
+  c1: number
+  c2: number
+  // the DC high-pass, as circ(b, 'hp', 20, 0.7, sr)
+  hk = 1 / 0.7
+  h1: number
+  h2: number
+  h3: number
+  pl1 = 0
+  pl2 = 0
+  pr1 = 0
+  pr2 = 0
+  lx1 = 0
+  lx2 = 0
+  ly1 = 0
+  ly2 = 0
+  lz1 = 0
+  lz2 = 0
+  rx1 = 0
+  rx2 = 0
+  ry1 = 0
+  ry2 = 0
+  rz1 = 0
+  rz2 = 0
+  /** running sum of K-weighted energy (both channels) */
+  e = 0
+  constructor(sr: number) {
+    let K = Math.tan((Math.PI * 1681.974450955533) / sr)
+    let Q = 0.7071752369554196
+    const Vh = 10 ** (3.999843853973347 / 20)
+    const Vb = Vh ** 0.4996667741545416
+    let a0 = 1 + K / Q + K * K
+    this.b0 = (Vh + (Vb * K) / Q + K * K) / a0
+    this.b1 = (2 * (K * K - Vh)) / a0
+    this.b2 = (Vh - (Vb * K) / Q + K * K) / a0
+    this.a1 = (2 * (K * K - 1)) / a0
+    this.a2 = (1 - K / Q + K * K) / a0
+    K = Math.tan((Math.PI * 38.13547087602444) / sr)
+    Q = 0.5003270373238773
+    a0 = 1 + K / Q + K * K
+    this.c1 = (2 * (K * K - 1)) / a0
+    this.c2 = (1 - K / Q + K * K) / a0
+    const g = Math.tan((Math.PI * 20) / sr)
+    this.h1 = 1 / (1 + g * (g + this.hk))
+    this.h2 = g * this.h1
+    this.h3 = g * this.h2
+  }
+}
+
+/** the DC high-pass over [i0, i1) of both channels, written back if `write` */
+function dcRun(s: LevelState, L: Buf, R: Buf, i0: number, i1: number, write: boolean) {
+  const { hk, h1, h2, h3 } = s
+  let { pl1, pl2, pr1, pr2 } = s
+  for (let i = i0; i < i1; i++) {
+    let x = L[i]
+    let v3 = x - pl2
+    let v1 = h1 * pl1 + h2 * v3
+    let v2 = pl2 + h2 * pl1 + h3 * v3
+    pl1 = 2 * v1 - pl1
+    pl2 = 2 * v2 - pl2
+    if (write) L[i] = x - hk * v1 - v2
+    x = R[i]
+    v3 = x - pr2
+    v1 = h1 * pr1 + h2 * v3
+    v2 = pr2 + h2 * pr1 + h3 * v3
+    pr1 = 2 * v1 - pr1
+    pr2 = 2 * v2 - pr2
+    if (write) R[i] = x - hk * v1 - v2
+  }
+  s.pl1 = pl1
+  s.pl2 = pl2
+  s.pr1 = pr1
+  s.pr2 = pr2
+}
+
+/** scale [i0, i1) by g and gently squash anything above t (never past t + r) */
+function softRun(b: Buf, i0: number, i1: number, g: number, t: number, r: number) {
+  for (let i = i0; i < i1; i++) {
+    b[i] *= g
     const x = b[i]
     const a = Math.abs(x)
     if (a > t) b[i] = Math.sign(x) * (t + r * Math.tanh((a - t) / r))
   }
+}
+
+/** K-weighted energy of [i0, i1), both channels, added to s.e */
+function kRun(s: LevelState, L: Buf, R: Buf, i0: number, i1: number) {
+  const { b0, b1, b2, a1, a2, c1, c2 } = s
+  let { lx1, lx2, ly1, ly2, lz1, lz2, rx1, rx2, ry1, ry2, rz1, rz2, e } = s
+  const fr = Math.fround // ./loudness keeps each stage's output in a Float32Array
+  for (let i = i0; i < i1; i++) {
+    const l = L[i]
+    const q = R[i]
+    const ly = fr(b0 * l + b1 * lx1 + b2 * lx2 - a1 * ly1 - a2 * ly2)
+    const lz = fr(ly - 2 * ly1 + ly2 - c1 * lz1 - c2 * lz2)
+    const ry = fr(b0 * q + b1 * rx1 + b2 * rx2 - a1 * ry1 - a2 * ry2)
+    const rz = fr(ry - 2 * ry1 + ry2 - c1 * rz1 - c2 * rz2)
+    lx2 = lx1
+    lx1 = l
+    ly2 = ly1
+    ly1 = ly
+    lz2 = lz1
+    lz1 = lz
+    rx2 = rx1
+    rx1 = q
+    ry2 = ry1
+    ry1 = ry
+    rz2 = rz1
+    rz1 = rz
+    e += lz * lz + rz * rz
+  }
+  s.lx1 = lx1
+  s.lx2 = lx2
+  s.ly1 = ly1
+  s.ly2 = ly2
+  s.lz1 = lz1
+  s.lz2 = lz2
+  s.rx1 = rx1
+  s.rx2 = rx2
+  s.ry1 = ry1
+  s.ry2 = ry2
+  s.rz1 = rz1
+  s.rz2 = rz2
+  s.e = e
+}
+
+/**
+ * One levelling pass over a stereo bed, in place; returns the integrated loudness of
+ * the result. With g = 0 it applies the circular 20 Hz high-pass that clears any DC
+ * (pre-warmed on the last second, so the loop stays seamless); otherwise it scales by
+ * g and gently squashes anything above t (never past ceil) so a stray pop can't spike
+ * the mix.
+ */
+function levelPass(L: Buf, R: Buf, sr: number, g: number, t = 0, ceil = 0): number {
+  const n = L.length
+  const block = Math.round(0.4 * sr)
+  const hop = Math.round(0.1 * sr)
+  const nb = n < block ? 0 : Math.floor((n - block) / hop) + 1
+  // block edges, in order: the running energy is read off there
+  const edges = new Set<number>()
+  for (let s = 0; s < nb; s++) edges.add(s * hop).add(s * hop + block)
+  const marks = [...edges].sort((a, b) => a - b)
+  const at = new Map<number, number>()
+  const s = new LevelState(sr)
+  if (!g) for (let i = Math.max(0, n - sr); i < n; i += CHUNK) dcRun(s, L, R, i, Math.min(n, i + CHUNK), false)
+  for (let i = 0, j = 0; i < n; ) {
+    while (marks[j] === i) at.set(marks[j++], s.e)
+    const i1 = Math.min(n, i + CHUNK, j < marks.length ? marks[j] : n)
+    if (!g) dcRun(s, L, R, i, i1, true)
+    else {
+      softRun(L, i, i1, g, t, ceil - t)
+      softRun(R, i, i1, g, t, ceil - t)
+    }
+    kRun(s, L, R, i, i1)
+    i = i1
+  }
+  at.set(n, s.e)
+  const lk = (m: number) => -0.691 + 10 * Math.log10(m)
+  const z: number[] = []
+  for (let k = 0; k < nb; k++) z.push((at.get(k * hop + block)! - at.get(k * hop)!) / block)
+  const abs = z.filter((m) => lk(m) > -70)
+  if (!abs.length) return -Infinity
+  const rel = lk(abs.reduce((a, b) => a + b, 0) / abs.length) - 10
+  const gated = abs.filter((m) => lk(m) > rel)
+  return lk(gated.reduce((a, b) => a + b, 0) / gated.length)
 }
 
 /** Seamless stereo loop for an ambience bed, levelled to a fixed loudness. */
@@ -1052,19 +1533,13 @@ export function getAmbience(id: AmbienceId, sr: number): [Buf, Buf] {
   const spec = AMB[id]
   const n = Math.round((spec.len * sr) / CR) * CR
   const [L, R] = spec.gen(new Rng(hashSeed('ambience', id)), sr, n)
-  circ(L, 'hp', 20, 0.7, sr)
-  circ(R, 'hp', 20, 0.7, sr)
-  // level, tame the loudest transients, then correct for what the limiter took
-  for (let pass = 0; pass < 2; pass++) {
-    const g = 10 ** ((spec.lufs - integratedLoudness([L, R], sr)) / 20)
-    for (let i = 0; i < n; i++) {
-      L[i] *= g
-      R[i] *= g
-    }
-    if (!pass) {
-      soft(L, spec.ceil / 2, spec.ceil)
-      soft(R, spec.ceil / 2, spec.ceil)
-    }
+  // clear DC and measure, level and tame the loudest transients, then correct for
+  // what the limiter took
+  const g = 10 ** ((spec.lufs - levelPass(L, R, sr, 0)) / 20)
+  const g2 = 10 ** ((spec.lufs - levelPass(L, R, sr, g, spec.ceil / 2, spec.ceil)) / 20)
+  for (let i = 0; i < n; i += CHUNK) {
+    softRun(L, i, Math.min(n, i + CHUNK), g2, Infinity, 0)
+    softRun(R, i, Math.min(n, i + CHUNK), g2, Infinity, 0)
   }
   const out: [Buf, Buf] = [L, R]
   if (!tuned) ambCache.set(ck, out)
