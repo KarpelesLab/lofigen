@@ -6,6 +6,8 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 
 - **Play forever:** songs are composed and synthesized on the fly and scheduled gaplessly.
 - **Download as WAV or Opus:** pick a length (20 s – 4 h). Songs are fitted so the last one ends exactly on time (to the sample, in both formats), and you get a tracklist with timestamps. Opus (160 kbps, via WebCodecs) is about 9× smaller than WAV.
+- **Stems and MIDI:** any song in the history (or a whole mix, from *Take it home*) can be saved as stems: drums, bass, keys, pads, lead (plus ambience when it is on) as separate, sample-aligned WAVs in a zip. Each stem goes through its own copy of the master chain with the same settings. Compression and the limiter then react to each stem alone, so the stems sum to nearly the full mix but not bit-exactly; the CLI can also write pre-master stems that sum exactly. *⤓ MIDI* saves the score as a type-1 Standard MIDI File: one track per part with General MIDI programs, drums on channel 10 with GM drum notes, tempo, key and time signatures, velocities, and tempo and program changes at each song of a mix.
+- **Streamer overlay:** open the site with `?overlay` for a transparent now-playing card for OBS (see [Streamer mode](#streamer-mode)).
 - **19 styles in two groups:**
   - **Chill:** Chillhop, Jazz Café, Sleepy, Dusty Boom Bap, Bossa Lounge, Synth Dusk, Rainy Piano, Koto Garden (koto and shakuhachi in the hirajoshi and yo pentatonics, taiko and woodblocks).
   - **Groove:** Bedroom Rock, Warehouse Techno, Deep House, Liquid DnB, Outrun, Funk Lab, Dub Station, 8-bit Arcade, City Pop (FM e-piano, slap or FM bass, chorus guitar cuts, gated snares), Amapiano (log drum bass, swung shakers, sparse jazzy piano), Afrobeat (interlocking muted guitars, organ or horn stabs, busy bass, bell, shekere and congas).
@@ -45,6 +47,29 @@ An endless, procedurally generated lofi and groove radio. It runs entirely in th
 
 No samples and no server. Every sound is synthesized with the Web Audio API or generated in JS (drum kits, Karplus-Strong guitar, ambience beds, reverb IRs).
 
+## Streamer mode
+
+Everything lofigen plays is generated procedurally, note by note and sound by sound. There are no samples and no copyrighted material, so the music is free to use on streams, in videos and in VODs (no Content ID claims to worry about).
+
+For a stream, add the overlay as an OBS **Browser** source:
+
+- URL: `https://karpeleslab.github.io/lofigen/?overlay` (or `#overlay`), for example `?overlay&pos=br&size=l&theme=glass&controls=0`.
+- Width 1920, height 1080 (the card is placed inside the page by `pos`), and check **Control audio via OBS** so the music goes to the stream mix.
+- The page background is transparent: the card shows the song title, style · key · bpm, a progress bar and the song's spinning record label.
+- OBS allows autoplay. In a normal browser tab, click the play button (or *click to start*) once.
+
+| Parameter | Values | Default |
+| --- | --- | --- |
+| `pos` | `tl`, `tr`, `bl`, `br`, `top`, `bottom`, `center` | `bl` |
+| `size` | `xs`, `s`, `m`, `l`, `xl` or a scale factor such as `1.2` | `m` |
+| `theme` | `dark`, `light`, `glass`, `none` (text only, with a shadow) | `dark` |
+| `controls` | `0` hides play / skip | shown |
+| `label`, `progress`, `credit` | `0` hides the record, the progress bar, the credit line | shown |
+| `hue` | 0–360, a fixed accent colour instead of the song's | song |
+| `seed`, `styles` | playlist seed; comma list of style ids | your saved settings |
+
+The overlay uses the settings saved in that browser profile (styles, effects), so set things up once in the full page inside OBS (*Interact*), or pass `styles=`.
+
 ## Quick start for LLMs / agents (render audio from the command line)
 
 Requires Node 20+. The CLI uses [`node-web-audio-api`](https://github.com/ircam-ismm/node-web-audio-api) (prebuilt native binaries for Linux, macOS and Windows on x64/arm64), so no browser is needed. On Linux the native module links against PipeWire's client library; on minimal systems install it first (`apt install libpipewire-0.3-0t64`, or `libpipewire-0.3-0` on older Debian/Ubuntu). Nothing is played: rendering is fully offline.
@@ -64,6 +89,11 @@ npm run render -- -d 1h -s 42 --styles techno,house --fx rain=0.3 -o set.wav
 npm run render -- -d 30m -s 7 --styles all --plan
 
 npm run render -- --sampler clips/ --count 2 --clip 45s   # one short clip per style + index.txt, for quick listening
+# stems (one WAV per part, mastered) and a MIDI file of song 2 of the mix
+npm run render -- -s 42 -d 10m --song 2 --stems stems/ --midi song2.mid
+# MIDI of a whole mix (tempo changes at each song); no WAV unless --out is given
+npm run render -- -s 42 -d 1h --midi mix.mid
+
 npm run render -- --list-styles   # style ids
 npm run render -- --help          # all options
 ```
@@ -76,6 +106,7 @@ Options at a glance:
 - `--arc` shapes the whole mix: `flat` (default), `warmup`, `build`, `winddown`. `--human` takes 0–1 (rate of tasteful mistakes, default 0.35).
 - `--fx` takes `key=value` pairs for any master effect, e.g. `muffle=0.3,wobble=0.5,vinyl=0.15`.
 - `--rate` is `44100` or `48000`.
+- `--stems <dir>` writes drums, bass, keys, pads, lead (and ambience) WAVs plus a README; add `--stems-raw` for pre-master stems. `--midi <file>` writes a Standard MIDI File. `--song <n>` limits the export to the n-th song of the planned mix. With `--stems` or `--midi`, a full-mix WAV is only written if `--out` is given.
 
 Output is 16-bit stereo WAV, streamed to disk chunk by chunk, so long mixes don't need much memory. Rendering runs about 10–15× faster than realtime in Node; the browser is roughly twice as fast.
 
@@ -110,7 +141,9 @@ node scripts/ui.mjs <outdir>                        # drive the built UI headles
 - `src/engine/render.ts`: renders one song with an OfflineAudioContext.
 - `src/engine/fx.ts`: master chain, shared by live playback and export.
 - `src/engine/player.ts`: endless live player.
-- `src/engine/exporter.ts`: chunked, streamable WAV export.
+- `src/engine/exporter.ts`: chunked, streamable WAV export, and stems.
+- `src/engine/midi.ts`: Standard MIDI File export of scores. `src/engine/zip.ts`: tiny store-only ZIP writer.
+- `src/overlay/`: the streamer overlay (`?overlay`).
 - `cli/lofigen.ts`: Node command-line front end.
 - `src/components/labelArt.ts`, `cardArt.ts`: record label and share card drawing.
 - `src/links.ts`: playlist and song link encoding; `src/components/Favorites.vue`: the *My station* panel.
