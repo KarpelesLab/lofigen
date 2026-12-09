@@ -43,6 +43,12 @@ Usage: npx tsx cli/lofigen.ts [options]
                        quick listening, plus an index.txt describing each clip
       --count <n>      clips per style for --sampler (default 2)
       --clip <t>       clip length for --sampler (default 60s)
+      --stems <dir>    write stems (drums, bass, keys, pads, lead, + ambience when on)
+                       as WAVs into <dir>, each through the same master chain
+      --stems-raw      with --stems: pre-master stems (they sum to the song exactly)
+      --midi <file>    write the score as a Standard MIDI File (type 1)
+      --song <n>       export only the n-th song of the planned mix (1-based)
+                       With --stems / --midi, a WAV is only written if --out is given.
   -h, --help
 `
 
@@ -66,6 +72,10 @@ const { values: a } = parseArgs({
     count: { type: 'string', default: '2' },
     clip: { type: 'string', default: '60s' },
     plan: { type: 'boolean' },
+    stems: { type: 'string' },
+    'stems-raw': { type: 'boolean' },
+    midi: { type: 'string' },
+    song: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -153,14 +163,54 @@ for (const kv of a.fx?.split(',') ?? []) {
   ;(fx as Record<string, number>)[k] = +v
 }
 
-const { songs, starts } = planMix(seed, gen, duration)
-console.log(`seed ${seed} · ${fmt(duration)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%${gen.arc ? ` · arc ${gen.arc}` : ''}`)
+let { songs, starts } = planMix(seed, gen, duration)
+let length = duration
+if (a.song) {
+  const n = +a.song
+  if (!(n >= 1 && n <= songs.length)) throw new Error(`--song must be 1..${songs.length}`)
+  songs = [songs[n - 1]]
+  starts = [0]
+  length = songs[0].musicLen + songs[0].tail
+}
+console.log(`seed ${seed} · ${fmt(length)} · ${songs.length} songs · vinyl ${Math.round(fx.vinyl * 100)}%${gen.arc ? ` · arc ${gen.arc}` : ''}`)
 songs.forEach((p, i) =>
   console.log(`  ${fmt(starts[i]).padStart(7)} ${p.mixIn ? "⇄" : " "} ${p.title.padEnd(28)} ${p.styleName.padEnd(16)} ${NOTE_NAMES[p.key]} ${p.mode.padEnd(10)} ${p.bpm.toFixed(0)} bpm  ${p.keys}/${p.lead}/${p.bass}`),
 )
 if (a.plan) process.exit(0)
 
-const out = a.out ?? `lofigen-${seed}.wav`
-const t0 = Date.now()
-await render(songs, starts, duration, out, fx)
-console.log(`wrote ${out} in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+const base = a.song ? `lofigen-${seed}-${a.song}` : `lofigen-${seed}`
+if (a.midi) {
+  const { songsToMidi } = await import('../src/engine/midi')
+  const { writeFileSync } = await import('node:fs')
+  const { bytes, counts } = songsToMidi(songs, starts)
+  writeFileSync(a.midi, bytes)
+  console.log(`wrote ${a.midi} (${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')})`)
+}
+if (a.stems) {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { stemLayout, streamStems, STEMS_README } = await import('../src/engine/exporter')
+  mkdirSync(a.stems, { recursive: true })
+  const stems = stemLayout(fx, a['stems-raw'])
+  const files = stems.map((s) => `${a.stems}/${base}-${s.id}.wav`)
+  const outs = files.map((f) => createWriteStream(f))
+  const t0 = Date.now()
+  let lastMsg = ''
+  await streamStems(songs, starts, length, {
+    fx,
+    sampleRate: +a.rate!,
+    onProgress: (p) => {
+      if (p.message !== lastMsg && process.stderr.isTTY) process.stderr.write(`\r\x1b[K${Math.round(p.frac * 100)}% ${p.message}`)
+      lastMsg = p.message
+    },
+  }, stems, (i, b) => new Promise<void>((res) => (outs[i].write(Buffer.from(b instanceof ArrayBuffer ? b : b.buffer)) ? res() : outs[i].once('drain', res))))
+  await Promise.all(outs.map((f) => new Promise((r) => f.end(r))))
+  writeFileSync(`${a.stems}/README.txt`, STEMS_README)
+  if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+  console.log(`wrote ${files.length} ${a['stems-raw'] ? 'pre-master ' : ''}stems to ${a.stems}/ in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+}
+if (a.out || !(a.stems || a.midi)) {
+  const out = a.out ?? `${base}.wav`
+  const t0 = Date.now()
+  await render(songs, starts, length, out, fx)
+  console.log(`wrote ${out} in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+}

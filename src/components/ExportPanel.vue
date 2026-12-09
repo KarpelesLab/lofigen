@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { exportPlanned, fmt } from '../engine/exporter'
+import { exportPlanned, exportStemsZip, fmt, stemLayout } from '../engine/exporter'
+import { midiBlob } from '../engine/midi'
 import { opusSupported } from '../engine/opus'
 import { ARCS, planMix } from '../engine/planner'
 import type { SetArc } from '../engine/types'
@@ -12,14 +13,17 @@ const props = defineProps<{ liveSeed: number }>()
 const h = ref(0)
 const m = ref(30)
 const s = ref(0)
-type Fmt = 'wav44' | 'wav48' | 'opus'
+type Fmt = 'wav44' | 'wav48' | 'opus' | 'stems'
 const format = ref<Fmt>((localStorage.getItem('lofigen.format') as Fmt) || 'wav44')
 const canOpus = ref(false)
 onMounted(async () => {
   canOpus.value = await opusSupported()
   if (!canOpus.value && format.value === 'opus') format.value = 'wav44'
 })
-const sampleRate = computed(() => (format.value === 'wav44' ? 44100 : 48000))
+const sampleRate = computed(() => (format.value === 'wav44' || format.value === 'stems' ? 44100 : 48000))
+/** stems are held in memory as WAVs (one per stem), so keep them shorter */
+const STEMS_MAX = 20 * 60
+const stemCount = computed(() => stemLayout(effectiveFx(seed.value)).length)
 const seed = ref(props.liveSeed)
 const busy = ref(false)
 const progress = ref(0)
@@ -30,8 +34,8 @@ const copied = ref(false)
 let abort: AbortController | null = null
 
 const duration = computed(() => Math.max(0, h.value * 3600 + m.value * 60 + s.value))
-const valid = computed(() => duration.value >= 20 && duration.value <= 4 * 3600)
-const sizeMB = computed(() => (format.value === 'opus' ? (duration.value * 160000) / 8 : duration.value * sampleRate.value * 4) / 1e6)
+const valid = computed(() => duration.value >= 20 && duration.value <= (format.value === 'stems' ? STEMS_MAX : 4 * 3600))
+const sizeMB = computed(() => (format.value === 'opus' ? (duration.value * 160000) / 8 : duration.value * sampleRate.value * 4 * (format.value === 'stems' ? stemCount.value : 1)) / 1e6)
 
 const presets = [
   ['1 min', 60],
@@ -79,20 +83,25 @@ async function render() {
   const t0 = performance.now()
   try {
     const { songs, starts } = mix.value
-    const blob = await exportPlanned(songs, starts, duration.value, {
-      fx: effectiveFx(seed.value),
-      sampleRate: sampleRate.value,
-      format: format.value === 'opus' ? 'opus' : 'wav',
-      tags: { TITLE: `lofigen mix #${seed.value} (${fmt(duration.value)})`, ALBUM: 'lofigen' },
-      signal: abort.signal,
-      onProgress: (p) => {
-        progress.value = p.frac
-        const el = (performance.now() - t0) / 1000
-        const eta = p.frac > 0.03 ? ` · ~${fmt((el / p.frac) * (1 - p.frac))} left` : ''
-        message.value = p.message + eta
-      },
-    })
-    const name = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}.${format.value === 'opus' ? 'opus' : 'wav'}`
+    const onProgress = (p: { frac: number; message: string }) => {
+      progress.value = p.frac
+      const el = (performance.now() - t0) / 1000
+      const eta = p.frac > 0.03 ? ` · ~${fmt((el / p.frac) * (1 - p.frac))} left` : ''
+      message.value = p.message + eta
+    }
+    const stems = format.value === 'stems'
+    const base = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}`
+    const blob = stems
+      ? await exportStemsZip(songs, starts, duration.value, { fx: effectiveFx(seed.value), sampleRate: sampleRate.value, name: base, signal: abort.signal, onProgress })
+      : await exportPlanned(songs, starts, duration.value, {
+          fx: effectiveFx(seed.value),
+          sampleRate: sampleRate.value,
+          format: format.value === 'opus' ? 'opus' : 'wav',
+          tags: { TITLE: `lofigen mix #${seed.value} (${fmt(duration.value)})`, ALBUM: 'lofigen' },
+          signal: abort.signal,
+          onProgress,
+        })
+    const name = stems ? `${base}-stems.zip` : `${base}.${format.value === 'opus' ? 'opus' : 'wav'}`
     result.value = { url: URL.createObjectURL(blob), name, size: blob.size }
     const a = document.createElement('a')
     a.href = result.value.url
@@ -106,6 +115,15 @@ async function render() {
     busy.value = false
     abort = null
   }
+}
+
+function saveMidi() {
+  if (!mix.value) return
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(midiBlob(mix.value.songs, mix.value.starts))
+  a.download = `lofigen-${seed.value}-${fmt(duration.value).replace(/:/g, '.')}.mid`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000)
 }
 
 function cancel() {
@@ -145,6 +163,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
           <option value="wav44">WAV · 44.1 kHz</option>
           <option value="wav48">WAV · 48 kHz</option>
           <option v-if="canOpus" value="opus">Opus · 160 kbps</option>
+          <option value="stems">Stems · WAV zip</option>
         </select>
       </div>
     </div>
@@ -161,6 +180,7 @@ const keyName = (k: number) => NOTE_NAMES[k]
       <div class="label">
         Tracklist · {{ mix.songs.length }} song{{ mix.songs.length > 1 ? 's' : '' }} · vinyl {{ effectiveFx(seed).vinyl ? Math.round(effectiveFx(seed).vinyl * 100) + '%' : 'off' }}
         <button class="btn small ghost copy" @click="copyTracklist">{{ copied ? 'copied ✓' : 'copy' }}</button>
+        <button class="btn small ghost copy" title="The mix's score as a Standard MIDI File (one track per part, tempo changes per song)" @click="saveMidi">⤓ MIDI</button>
       </div>
       <ol>
         <li v-for="(p, i) in mix.songs" :key="i">
@@ -170,10 +190,14 @@ const keyName = (k: number) => NOTE_NAMES[k]
         </li>
       </ol>
     </div>
-    <p v-else class="warn">Pick a length between 20 seconds and 4 hours.</p>
+    <p v-else class="warn">Pick a length between 20 seconds and {{ format === 'stems' ? fmt(STEMS_MAX).replace(':00', ' minutes') : '4 hours' }}.</p>
+    <p v-if="format === 'stems'" class="hint">
+      Stems: drums, bass, keys, pads, lead<span v-if="stemCount > 5"> and ambience</span> as separate WAVs in a zip, each through the same master FX.
+      Bus compression and the limiter react to each stem alone, so their sum is close to the full mix but not bit-identical.
+    </p>
 
     <div class="go">
-      <button v-if="!busy" class="btn primary" :disabled="!valid" @click="render">Render {{ format === 'opus' ? 'Opus' : 'WAV' }} · {{ sizeMB < 1000 ? sizeMB.toFixed(0) + ' MB' : (sizeMB / 1000).toFixed(2) + ' GB' }}</button>
+      <button v-if="!busy" class="btn primary" :disabled="!valid" @click="render">Render {{ format === 'opus' ? 'Opus' : format === 'stems' ? 'stems' : 'WAV' }} · {{ sizeMB < 1000 ? sizeMB.toFixed(0) + ' MB' : (sizeMB / 1000).toFixed(2) + ' GB' }}</button>
       <button v-else class="btn" @click="cancel">Cancel</button>
       <a v-if="result && !busy" class="btn ghost" :href="result.url" :download="result.name">⤓ {{ result.name }}</a>
     </div>

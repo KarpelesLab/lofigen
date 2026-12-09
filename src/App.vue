@@ -9,7 +9,8 @@ import Slider from './components/Slider.vue'
 import ShareCard from './components/ShareCard.vue'
 import Timeline from './components/Timeline.vue'
 import Visualizer from './components/Visualizer.vue'
-import { exportPlanned, fmt } from './engine/exporter'
+import { exportPlanned, exportStemsZip, fmt } from './engine/exporter'
+import { midiBlob } from './engine/midi'
 import { opusSupported } from './engine/opus'
 import { LivePlayer, type NowPlaying, type PlayerState } from './engine/player'
 import { STYLES, STYLE_MAP } from './engine/styles'
@@ -262,6 +263,38 @@ async function downloadSong(p: SongPlan) {
   }
 }
 
+// per-song stems (zip of WAVs) and MIDI from history
+const stemDl = reactive<Record<number, number | 'done'>>({})
+const fileName = (p: SongPlan) => p.title.replace(/[^\w\- ,()]+/g, '')
+function saveBlob(blob: Blob, name: string) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+}
+async function downloadStems(p: SongPlan) {
+  if (typeof stemDl[p.seed] === 'number') return
+  stemDl[p.seed] = 0
+  try {
+    const pref = localStorage.getItem('lofigen.format')
+    const blob = await exportStemsZip([p], [0], p.musicLen + p.tail, {
+      fx: effectiveFx(player.seed),
+      sampleRate: pref === 'wav48' || pref === 'opus' ? 48000 : 44100,
+      name: fileName(p),
+      onProgress: (pr) => (stemDl[p.seed] = pr.frac),
+    })
+    saveBlob(blob, `${fileName(p)} (stems).zip`)
+    stemDl[p.seed] = 'done'
+  } catch (e) {
+    console.error(e)
+    delete stemDl[p.seed]
+  }
+}
+function downloadMidi(p: SongPlan) {
+  saveBlob(midiBlob([p]), `${fileName(p)}.mid`)
+}
+
 function onKey(e: KeyboardEvent) {
   const t = e.target as HTMLElement
   if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return
@@ -465,6 +498,10 @@ onBeforeUnmount(() => {
                 <button class="btn small ghost" :disabled="typeof songDl[p.seed] === 'number'" @click="downloadSong(p)">
                   {{ typeof songDl[p.seed] === 'number' ? Math.round((songDl[p.seed] as number) * 100) + '%' : songDl[p.seed] === 'done' ? '✓ saved' : '⤓ save' }}
                 </button>
+                <button class="btn small ghost" title="Download stems (drums, bass, keys, pads, lead) as WAVs in a zip" :disabled="typeof stemDl[p.seed] === 'number'" @click="downloadStems(p)">
+                  {{ typeof stemDl[p.seed] === 'number' ? Math.round((stemDl[p.seed] as number) * 100) + '%' : stemDl[p.seed] === 'done' ? '✓ stems' : '⤓ stems' }}
+                </button>
+                <button class="btn small ghost" title="Download the score as a Standard MIDI File" @click="downloadMidi(p)">⤓ MIDI</button>
               </span>
             </li>
           </ul>
@@ -784,7 +821,10 @@ main {
   grid-row: 1 / span 2;
   grid-column: 4;
   display: flex;
-  gap: 0.2rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  max-width: 11rem;
 }
 .station {
   font-family: var(--serif);
