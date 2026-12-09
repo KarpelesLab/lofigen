@@ -1,9 +1,13 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import { isOverlayRoute } from './overlay/params'
 import './style.css'
 
-// #tune: blind A/B listening page for the sound-design knobs (lazy-loaded)
+// alternate views, each lazy-loaded:
+//  #tune: blind A/B listening page for the sound-design knobs
+//  ?overlay / #overlay: transparent now-playing card for OBS (see src/overlay)
 if (location.hash.startsWith('#tune')) void import('./tune/TunePage.vue').then((m) => createApp(m.default).mount('#app'))
+else if (isOverlayRoute()) void import('./overlay/Overlay.vue').then((m) => createApp(m.default).mount('#app'))
 else createApp(App).mount('#app')
 
 // offline support: precaching service worker (generated at build time, see vite.config.ts)
