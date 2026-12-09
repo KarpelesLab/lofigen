@@ -38,4 +38,8 @@ function serviceWorker(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [vue(), serviceWorker()],
+  build: {
+    // embed.html: the mini player for iframes
+    rollupOptions: { input: { main: fileURLToPath(new URL('./index.html', import.meta.url)), embed: fileURLToPath(new URL('./embed.html', import.meta.url)) } },
+  },
 })
