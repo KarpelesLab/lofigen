@@ -60,6 +60,27 @@ export interface Score {
   tapeStopAt: number | null
   /** the playlist motif this song plays (library index), the layers it surfaces on, and the notes quoted outside the lead */
   motif: { lib: number; layers: ('lead' | 'extra' | 'keys')[]; quoted: NoteEv[] } | null
+  /** tape-speed wobble windows (rendered as a pitch wow that ends back in time); absent: none */
+  wobble?: { t: number; d: number; depth: number }[]
+  /** how many human mistakes were written in, by kind (absent when the song has none) */
+  flaws?: Flaws
+}
+
+export interface Flaws {
+  /** chord stabs played a little early or late */
+  stabs: number
+  /** lead notes fluffed and bent into pitch */
+  fluffs: number
+  /** drum fills rushed or dragged */
+  fills: number
+  /** extra ghost snares */
+  ghosts: number
+  /** hats left out */
+  hats: number
+  /** half-beat sampler chops (gaps) in the keys */
+  chops: number
+  /** bars of tape-speed wobble */
+  wobbles: number
 }
 
 interface BarCtx {
@@ -1080,5 +1101,143 @@ export function compose(plan: SongPlan): Score {
     sc.tapeStopAt = Math.max(0, end - beat * 1.5)
   }
   sc.filter.sort((a, b) => a.t - b.t)
+  humanize(sc, plan, bars, sw)
   return sc
+}
+
+/** lead voices that slur from a note ending right before (a grace note becomes a bend into pitch) */
+const SLUR_LEADS = new Set<LeadInst>(['flute', 'whistle', 'softsaw', 'distlead', 'brass', 'melodica', 'sax', 'vox', 'shakuhachi'])
+
+/**
+ * The imperfection layer: a small, deterministic rate of tasteful human
+ * mistakes, scaled by `plan.imperfection`. Runs after everything is written,
+ * from its own rng streams, so at 0 the song is exactly what it was without it.
+ */
+function humanize(sc: Score, plan: SongPlan, bars: BarCtx[], sw: (p: number) => number) {
+  const imp = Math.max(0, Math.min(1, plan.imperfection ?? 0))
+  if (!(imp > 0)) return
+  const { beat, bar } = plan
+  const seed = hashSeed(plan.seed, 'imperfect')
+  const fork = (k: string) => new Rng(hashSeed(seed, k))
+  const fl: Flaws = { stabs: 0, fluffs: 0, fills: 0, ghosts: 0, hats: 0, chops: 0, wobbles: 0 }
+  const endT = (bars[bars.length - 1]?.t0 ?? plan.musicLen) - 0.01 // the final bar stays clean
+
+  // 1. chord stabs a little early or (more often) late; the doubling instrument follows
+  {
+    const r = fork('stabs')
+    const ks = [...sc.keys].sort((a, b) => a.t - b.t)
+    for (let i = 0; i < ks.length; ) {
+      let j = i
+      while (j + 1 < ks.length && ks[j + 1].t - ks[i].t < 0.06) j++
+      const [a, z] = [ks[i].t, ks[j].t]
+      if (j - i >= 2 && a < endT && r.chance(0.1 * imp)) {
+        const dt = (r.chance(0.65) ? 1 : -1) * r.range(0.012, 0.03) * (0.7 + 0.6 * imp)
+        for (const e of [...sc.keys, ...sc.keys2]) if (e.t >= a - 0.002 && e.t <= z + 0.002) e.t = Math.max(0, e.t + dt)
+        fl.stabs++
+      }
+      i = j + 1
+    }
+  }
+
+  // 2. a fluffed lead note: starts a semitone or two off and bends into pitch
+  if (sc.lead.length) {
+    const r = fork('fluff')
+    const slur = SLUR_LEADS.has(plan.lead)
+    const quoted = sc.motif?.quoted ?? []
+    const add: NoteEv[] = []
+    for (const n of sc.lead) {
+      if (n.d < 0.45 * beat || n.t >= endT || !r.chance(0.06 * imp)) continue
+      const off = r.weighted([[-1, 3], [1, 2], [-2, 1]] as const)
+      const g = slur ? Math.min(0.35 * n.d, Math.max(0.05, 0.22 * beat)) : 0.035
+      const grace: NoteEv = { t: n.t, m: n.m + off, d: slur ? g + 0.005 : g, v: n.v * (slur ? 0.85 : 0.55), pan: n.pan }
+      if (quoted.some((q) => q.t < grace.t + grace.d && grace.t < q.t + q.d)) continue
+      add.push(grace)
+      if (slur) {
+        n.t += g
+        n.d -= g
+        n.glide = true
+      }
+      fl.fluffs++
+    }
+    if (add.length) sc.lead = [...sc.lead, ...add].sort((a, b) => a.t - b.t)
+  }
+
+  // drums: fills, ghosts, dropped hats
+  if (sc.drums.length) {
+    const rf = fork('fills')
+    const rg = fork('ghosts')
+    const rh = fork('hats')
+    const hasFill = ['snare', 'tom', 'perc', 'clap'] as const
+    const dropped = new Set<DrumEv>()
+    for (const b of bars) {
+      if (b.final) continue
+      const t1 = b.t0 + bar
+      const evs = sc.drums.filter((e) => e.t >= b.t0 - 0.01 && e.t < t1 - 0.01 && e.kind !== 'riser' && e.kind !== 'crash')
+      if (!evs.length) continue
+      // 3. a rushed or dragged fill (the last beat and a half of a section)
+      if (b.last && b.sec.type !== 'build') {
+        const w0 = b.t0 + 2.5 * beat
+        const fill = evs.filter((e) => e.t >= w0 && (hasFill as readonly string[]).includes(e.kind))
+        if (fill.length >= 3 && rf.chance(0.55 * imp)) {
+          const k = (rf.chance(0.6) ? -1 : 1) * rf.range(0.04, 0.09) * beat * (0.6 + 0.8 * imp)
+          for (const e of evs) if (e.t >= w0) e.t = Math.max(0, e.t + (k * (e.t - w0)) / (t1 - w0))
+          fl.fills++
+        }
+      }
+      // 4. ghost snares around a backbeat
+      if (plan.form !== 'club' && evs.some((e) => e.kind === 'snare' && e.v > 0.7) && rg.chance(0.25 * imp)) {
+        for (let n = rg.chance(0.3) ? 2 : 1; n > 0; n--) {
+          const s = rg.pick([3, 6, 7, 9, 10, 11, 14, 15])
+          const t = b.t0 + sw(s / 4) + rg.normal(0.006, 0.004)
+          if (evs.some((e) => (e.kind === 'snare' || e.kind === 'clap') && Math.abs(e.t - t) < 0.06)) continue
+          sc.drums.push({ t: Math.max(0, t), kind: 'snare', v: rg.range(0.1, 0.2) })
+          fl.ghosts++
+        }
+      }
+      // 5. a dropped hat (never the downbeat)
+      const hats = evs.filter((e) => e.kind === 'hat' && e.t > b.t0 + 0.1 * beat)
+      if (hats.length >= 4 && rh.chance(0.12 * imp)) {
+        dropped.add(rh.pick(hats))
+        fl.hats++
+      }
+    }
+    if (dropped.size) sc.drums = sc.drums.filter((e) => !dropped.has(e))
+  }
+
+  // 6. a sampler-style chop: a half-beat gap in the keys, like a bad loop edit
+  if (sc.keys.length) {
+    const r = fork('chops')
+    for (const b of bars) {
+      const ty = b.sec.type
+      if (b.final || !(ty === 'A' || ty === 'B' || ty === 'bridge') || !r.chance(0.035 * imp)) continue
+      const a = b.t0 + sw(r.pick([1, 1.5, 2, 2.5, 3]))
+      const z = a + 0.5 * beat
+      if (!sc.keys.some((e) => e.t < z && e.t + e.d > a)) continue
+      for (const part of ['keys', 'keys2'] as const) {
+        const out: NoteEv[] = []
+        for (const e of sc[part]) {
+          if (e.t >= z || e.t + e.d <= a) out.push(e)
+          else {
+            // cut at the gap, and pick the held note back up after it (the loop restarts mid-sustain)
+            if (e.t < a - 0.03) out.push({ ...e, d: a - e.t })
+            if (e.t + e.d > z + 0.25 * beat) out.push({ ...e, t: z, d: e.t + e.d - z, v: e.v * 0.8 })
+          }
+        }
+        sc[part] = out
+      }
+      fl.chops++
+    }
+  }
+
+  // 7. tape-speed wobble on a single bar
+  {
+    const r = fork('wobble')
+    const cand = bars.filter((b) => !b.final && b.bi > 0 && (b.sec.type === 'A' || b.sec.type === 'B' || b.sec.type === 'break'))
+    if (cand.length && r.chance(Math.min(0.9, 0.8 * imp))) {
+      const b = r.pick(cand)
+      sc.wobble = [{ t: b.t0, d: bar, depth: r.range(0.5, 1) * (0.004 + 0.012 * imp) }]
+      fl.wobbles++
+    }
+  }
+  sc.flaws = fl
 }

@@ -405,6 +405,7 @@ onBeforeUnmount(() => {
         <Slider v-model="state.gen.tempo" label="Tempo" :min="-1" :max="1" :format="tempoFmt" />
         <Slider v-model="state.gen.swing" label="Swing" :format="swingFmt" />
         <Slider v-model="state.gen.pump" label="Sidechain pump" :format="pct" />
+        <Slider :model-value="state.gen.imperfection ?? 0" @update:model-value="(v: number) => (state.gen.imperfection = v)" label="Human feel" :format="pct" hint="Tasteful mistakes: late chord stabs, fluffed notes, rushed fills, a dropped hat, a tape wobble. 0 = machine-tight" />
         <Slider v-model="state.gen.songLength" label="Song length" :min="45" :max="360" :step="5" :format="lenFmt" />
         <div class="label">Layers</div>
         <div class="layers">

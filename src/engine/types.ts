@@ -192,6 +192,7 @@ export const DEFAULT_GEN: GenSettings = {
   pump: 0.35,
   variety: 0.35,
   layers: { drums: true, bass: true, keys: true, lead: true, pad: true, extras: true },
+  imperfection: 0.35,
 }
 
 export const DEFAULT_FX: FxSettings = {
@@ -231,4 +232,23 @@ export interface GenSettings {
   taste?: Taste
   /** live radio only: local hour of day (0..24) for time-of-day drift */
   drift?: number
+}
+
+/** set arc: an energy / tempo / style shape across a whole mix (default flat) */
+export type SetArc = 'flat' | 'warmup' | 'build' | 'winddown'
+
+export interface GenSettings {
+  /** 0..1 rate of tasteful "human" mistakes (late stabs, fluffed notes, rushed fills, tape wobble); 0 or absent = none */
+  imperfection?: number
+  /** energy / tempo / style shape across the set (absent or 'flat': none) */
+  arc?: SetArc
+  /** seconds the arc spans (planMix: the mix length; live radio default: an hour) */
+  arcLength?: number
+}
+
+export interface SongPlan {
+  /** 0..1 rate of human mistakes the composer writes in (absent: none) */
+  imperfection?: number
+  /** set arc: where in the arc this song sits (0..1) and the arc's level there (-1..1) */
+  arcAt?: { pos: number; level: number }
 }

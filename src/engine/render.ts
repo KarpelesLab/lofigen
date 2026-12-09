@@ -418,6 +418,25 @@ function postProcess(buffer: AudioBuffer, plan: SongPlan, sc: Score) {
     }
   }
 
+  // tape-speed wobble (imperfection layer): the playback speed swings up then down
+  // over the window, so the read position wanders a few ms and lands back in time
+  for (const w of sc.wobble ?? []) {
+    const s0 = Math.max(0, Math.floor(w.t * sr))
+    const n = Math.min(Math.floor(w.d * sr), chans[0].length - s0 - 2)
+    if (n <= 0) continue
+    const amp = (w.depth * n) / (2 * Math.PI) // samples of drift at the peak / 2
+    const pad = Math.ceil(2 * amp) + 2
+    for (const ch of chans) {
+      const src = ch.slice(s0, Math.min(ch.length, s0 + n + pad))
+      for (let i = 0; i < n; i++) {
+        const pos = i + amp * (1 - Math.cos((2 * Math.PI * i) / n))
+        const k = Math.floor(pos)
+        const fr = pos - k
+        ch[s0 + i] = (src[k] ?? 0) * (1 - fr) + (src[k + 1] ?? 0) * fr
+      }
+    }
+  }
+
   // loudness normalisation (BS.1770, K-weighted & gated) over the musical part
   const end = Math.min(chans[0].length, Math.floor(plan.musicLen * sr))
   const lufs = integratedLoudness(chans, sr, 0, end)

@@ -31,6 +31,7 @@ Usage: npx tsx cli/lofigen.ts [options]
       --complexity <0-1>  harmony/melody complexity (default 0.55)
       --tempo <-1..1>  tempo bias inside each style's range
       --song-length <s>  average song length in seconds (default 150)
+      --human <0-1>    human feel: rate of tasteful mistakes (default 0.35, 0 = machine-tight)
       --fx k=v,...     master FX, e.g. muffle=0.3,wobble=0.5,rain=0.4,vinyl=0.15
                        (keys: ${Object.keys(DEFAULT_FX).join(', ')})
       --rate <hz>      44100 or 48000 (default 44100)
@@ -54,6 +55,7 @@ const { values: a } = parseArgs({
     complexity: { type: 'string' },
     tempo: { type: 'string' },
     'song-length': { type: 'string' },
+    human: { type: 'string' },
     fx: { type: 'string' },
     rate: { type: 'string', default: '44100' },
     'list-styles': { type: 'boolean' },
@@ -135,6 +137,7 @@ if (a.styles) {
 }
 for (const k of ['variety', 'energy', 'complexity', 'tempo'] as const) if (a[k] !== undefined) gen[k] = +a[k]!
 if (a['song-length']) gen.songLength = +a['song-length']
+if (a.human !== undefined) gen.imperfection = +a.human
 const fx = { ...DEFAULT_FX, vinyl: playlistVinyl(seed) }
 for (const kv of a.fx?.split(',') ?? []) {
   const [k, v] = kv.split('=')

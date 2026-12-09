@@ -423,6 +423,7 @@ export function planSong(seed: number, index: number, gen: GenSettings, pc: Plan
     mixOut,
     playlistSeed: seed,
   }
+  if (gen.imperfection) plan.imperfection = clamp(gen.imperfection, 0, 1)
   if (T) {
     // keep the template's sound: instruments, timbre, kit, groove
     const keep = ['keys', 'keys2', 'lead', 'bass', 'pad', 'drums', 'kit', 'comp', 'bassline', 'tone', 'swing', 'crush', 'keysEcho', 'extras', 'theme', 'hue'] as const

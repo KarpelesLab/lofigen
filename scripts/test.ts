@@ -231,5 +231,38 @@ await test('jam hold fallback: automation value tracks ramps, targets and curves
   near(automationValue(7, [c], 0.1), 7)
 })
 
+await test('imperfection 0 writes exactly the music from before the imperfection layer; more writes more mistakes', () => {
+  // fingerprint of the composer's output recorded before the imperfection layer existed
+  const fp = (imp: number | undefined) => {
+    const h = createHash('sha1')
+    for (const gen of [{ ...DEFAULT_GEN, imperfection: imp }, { ...DEFAULT_GEN, imperfection: imp, styles: allStyles, variety: 1 }])
+      for (let seed = 1; seed <= 3; seed++)
+        for (const p of planMix(seed, gen, 1800).songs) {
+          const sc = compose(p)
+          assert.equal(sc.flaws, undefined)
+          h.update(JSON.stringify([sc.keys, sc.keys2, sc.lead, sc.bass, sc.pad, sc.extra, sc.extraInst, sc.drums, sc.kicks, sc.filter, sc.gain, sc.tapeStopAt, sc.motif]))
+        }
+    return h.digest('hex').slice(0, 16)
+  }
+  assert.equal(fp(0), 'a9c409d5399f5390')
+  assert.equal(fp(undefined), 'a9c409d5399f5390')
+  const count = (imp: number) => {
+    let n = 0
+    for (let seed = 1; seed <= 4; seed++)
+      for (const p of planMix(seed, { ...DEFAULT_GEN, styles: allStyles, variety: 1, imperfection: imp }, 1800).songs) {
+        const sc = compose(p)
+        for (const e of [...sc.keys, ...sc.keys2, ...sc.lead]) assert.ok(e.t >= 0 && e.d > 0 && e.t < p.musicLen + 0.5 && e.m >= 20 && e.m <= 108, `${p.style}: bad note ${JSON.stringify(e)}`)
+        for (const e of sc.drums) assert.ok(e.t >= 0 && e.t < p.musicLen + 0.5, `${p.style}: bad hit ${JSON.stringify(e)}`)
+        n += Object.values(sc.flaws ?? {}).reduce((a, b) => a + b, 0)
+      }
+    return n
+  }
+  const [lo, mid, hi] = [count(0.1), count(0.35), count(0.8)]
+  console.log(`      mistakes in 4 half-hour mixes: ${lo} at 0.1, ${mid} at 0.35, ${hi} at 0.8`)
+  assert.ok(lo > 0 && mid > lo * 2 && hi > mid * 1.8)
+  const p = planSong(9, 2, { ...DEFAULT_GEN, imperfection: 0.8 })
+  assert.equal(JSON.stringify(compose(p)), JSON.stringify(compose(p)))
+})
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed')
 process.exit(failed ? 1 : 0)
