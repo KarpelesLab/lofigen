@@ -18,6 +18,8 @@ interface Scheduled {
   skipped?: boolean
   /** generation settings version the song was planned with */
   version: number
+  /** a given plan (favorite, song link), not one of the radio's */
+  given?: boolean
 }
 
 export type PlayerState = 'stopped' | 'loading' | 'playing' | 'paused'
@@ -94,6 +96,8 @@ export class LivePlayer {
   private skipTo: number | null = null
   /** "more like this": upcoming songs are variations of this one */
   pinned: SongPlan | null = null
+  /** given plans (favorites, a song link) to play before the radio carries on */
+  private given: SongPlan[] = []
 
   constructor(gen: GenSettings, fx: FxSettings, seed: number) {
     this.gen = gen
@@ -228,13 +232,14 @@ export class LivePlayer {
     this.changed()
   }
 
-  /** restart the endless stream from a given seed */
-  reseed(seed: number) {
+  /** restart the endless stream from a given seed (at song `index`) */
+  reseed(seed: number, index = 0) {
     const was = this.state
     this.stop()
     this.seed = seed
-    this.index = 0
+    this.index = index
     this.history = []
+    this.given = []
     if (was === 'playing' || was === 'loading') this.play()
     this.changed()
   }
@@ -246,7 +251,7 @@ export class LivePlayer {
     const cur = this.current()
     const up = this.queue.filter((q) => q.start > now)
     // the next song is ready: cut over almost at once; otherwise fade out while it renders
-    const ready = up.length > 0 && up[0].version === this.version
+    const ready = up.length > 0 && (up[0].given || up[0].version === this.version)
     const at = now + (ready ? SKIP_LEAD : 0.9)
     if (cur) {
       cur.gain.gain.cancelScheduledValues(now)
@@ -270,9 +275,12 @@ export class LivePlayer {
       }
       this.queue.splice(this.queue.indexOf(q), 1)
       // once one song is stale, everything after it has to be re-planned too
-      stale ||= q.version !== this.version
+      stale ||= !q.given && q.version !== this.version
       if (!stale) {
-        prev = this.schedule(q.plan, q.buffer, prev ? nextStart(prev.start, prev.plan, q.plan) : at, q.version)
+        prev = this.schedule(q.plan, q.buffer, prev ? this.startAfter(prev, q.plan, !!q.given) : at, q.version, q.given)
+      } else if (q.given) {
+        this.given.push(q.plan)
+        this.history = this.history.filter((h) => h !== q.plan)
       } else {
         this.index = Math.min(this.index, q.plan.index)
         this.history = this.history.filter((h) => h !== q.plan)
@@ -315,8 +323,14 @@ export class LivePlayer {
     this.version++
     const ctx = this.ctx
     if (!ctx) return
-    const now = ctx.currentTime
-    for (const q of this.queue.filter((q) => q.start > now + 1.5)) {
+    this.dropUpcoming(ctx.currentTime + 1.5, true)
+    this.pump()
+  }
+
+  /** forget the queued songs starting after t (they get planned / rendered again) */
+  private dropUpcoming(t: number, keepGiven = false) {
+    const drop = this.queue.filter((q) => q.start > t && !(keepGiven && q.given))
+    for (const q of drop) {
       try {
         q.src.stop()
       } catch {
@@ -324,9 +338,29 @@ export class LivePlayer {
       }
       this.queue.splice(this.queue.indexOf(q), 1)
       this.history = this.history.filter((h) => h !== q.plan)
-      this.index = Math.min(this.index, q.plan.index)
+      if (!q.given) this.index = Math.min(this.index, q.plan.index)
     }
-    this.pump()
+    // given songs go back in line, in order
+    this.given.unshift(...drop.filter((q) => q.given).map((q) => q.plan))
+  }
+
+  /**
+   * play these exact plans (favorites, a song link), then carry on with the radio.
+   * `now`: cut to the first one (as soon as it's rendered); otherwise they are
+   * cued and start with the next press of play.
+   */
+  playPlans(plans: SongPlan[], now = true) {
+    if (!plans.length) return
+    if (this.ctx && this.state !== 'stopped') this.dropUpcoming(this.ctx.currentTime)
+    this.given = [...plans]
+    if (!now) return this.changed()
+    if (this.state === 'stopped') this.play()
+    else this.skip()
+  }
+
+  /** the given plan waiting to be played first, if any */
+  cued(): SongPlan | null {
+    return this.given[0] ?? null
   }
 
   current(): Scheduled | null {
@@ -352,7 +386,13 @@ export class LivePlayer {
     return { plan: cur.plan, elapsed, section }
   }
 
-  private schedule(plan: SongPlan, buffer: AudioBuffer, start: number, version: number): Scheduled {
+  /** when `plan` starts after `prev`: a given song never beat-matches into whatever came before it */
+  private startAfter(prev: Scheduled, plan: SongPlan, given: boolean) {
+    if (prev.skipped) return prev.nextAt
+    return given ? prev.start + prev.plan.musicLen + GAP : nextStart(prev.start, prev.plan, plan)
+  }
+
+  private schedule(plan: SongPlan, buffer: AudioBuffer, start: number, version: number, given = false): Scheduled {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
     src.buffer = buffer
@@ -360,7 +400,7 @@ export class LivePlayer {
     src.connect(gain).connect(this.master!.input)
     src.start(start)
     this.master!.setTempo(plan.bpm, start)
-    const item: Scheduled = { plan, buffer, src, gain, start, nextAt: start + plan.musicLen + GAP, version }
+    const item: Scheduled = { plan, buffer, src, gain, start, nextAt: start + plan.musicLen + GAP, version, given }
     src.onended = () => {
       // let go of the audio right away (a skipped song would otherwise linger)
       src.disconnect()
@@ -371,7 +411,8 @@ export class LivePlayer {
       this.changed()
     }
     this.queue.push(item)
-    if (!this.history.includes(plan)) this.history.push(plan)
+    // one entry per song (a favorite played again moves to the top)
+    if (!this.history.includes(plan)) this.history = [...this.history.filter((h) => h.seed !== plan.seed || h.title !== plan.title), plan]
     if (this.history.length > 50) this.history.shift()
     // lock-screen metadata flips when the song actually starts
     setTimeout(() => this.changed(), Math.max(0, start - ctx.currentTime) * 1000 + 60)
@@ -411,27 +452,37 @@ export class LivePlayer {
         const prevPlan = last?.plan ?? this.history[this.history.length - 1]
         const version = this.version
         const taste = this.tasteVersion
-        const plan = this.pinned
-          ? planSong(this.seed, this.index, this.gen, { template: this.pinned, prev: prevPlan })
-          : planSong(this.seed, this.index, this.gen, { prev: prevPlan })
+        const given = this.given[0] ?? null
+        const plan =
+          given ??
+          (this.pinned
+            ? planSong(this.seed, this.index, this.gen, { template: this.pinned, prev: prevPlan })
+            : planSong(this.seed, this.index, this.gen, { prev: prevPlan }))
         if (this.tooMuch(now, plan)) break
         const t0 = performance.now()
         const { buffer } = await renderSong(plan, ctx.sampleRate)
         console.debug(`[lofigen] rendered “${plan.title}” (${plan.musicLen.toFixed(0)}s) in ${(performance.now() - t0).toFixed(0)}ms${hidden() ? ' (hidden)' : ''}`)
         if ((this.state as PlayerState) === 'stopped') break
-        if (version !== this.version) continue // settings changed while rendering
-        // taste changed while rendering: re-plan, unless this song is needed soon
-        if (taste !== this.tasteVersion && this.ahead(ctx.currentTime) > 20) continue
-        this.index = plan.index + 1
+        if (given) {
+          // the list of given songs changed while rendering (another favorite picked)
+          if (this.given[0] !== given) continue
+          this.given.shift()
+        } else {
+          if (this.given.length) continue // songs were given while rendering: they go first
+          if (version !== this.version) continue // settings changed while rendering
+          // taste changed while rendering: re-plan, unless this song is needed soon
+          if (taste !== this.tasteVersion && this.ahead(ctx.currentTime) > 20) continue
+          this.index = plan.index + 1
+        }
         const n2 = ctx.currentTime
         const lastNow = this.queue[this.queue.length - 1] ?? last
-        let start = lastNow ? (lastNow.skipped ? lastNow.nextAt : nextStart(lastNow.start, lastNow.plan, plan)) : n2 + 0.15
+        let start = lastNow ? this.startAfter(lastNow, plan, !!given) : n2 + 0.15
         if (this.skipTo !== null) {
           start = Math.min(start, this.skipTo)
           this.skipTo = null
         }
         start = Math.max(start, n2 + 0.12)
-        this.schedule(plan, buffer, start, version)
+        this.schedule(plan, buffer, start, given ? this.version : version, !!given)
         if (this.state === 'loading') this.state = 'playing'
         this.changed()
       }

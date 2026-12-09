@@ -3,6 +3,7 @@ import { DEFAULT_FX, DEFAULT_GEN, type FxSettings, type GenSettings, type SongPl
 import { playlistVinyl } from './engine/planner'
 import { STYLE_MAP } from './engine/styles'
 import { SCENE_MAP } from './scenes'
+import { encodeShare, encodeSong, readHash, validPlan } from './links'
 
 const KEY = 'lofigen:v1'
 
@@ -24,17 +25,6 @@ function merge(saved: Partial<Saved> | null): Saved {
   const fx: FxSettings = { ...DEFAULT_FX, ...(saved?.fx ?? {}) }
   const scene = saved?.scene && saved.scene in SCENE_MAP ? saved.scene : null
   return { gen, fx, seed: saved?.seed, vinylAuto: saved?.vinylAuto ?? true, scene }
-}
-
-function fromHash(): Partial<Saved> | null {
-  const h = location.hash.slice(1)
-  if (!h) return null
-  try {
-    const json = decodeURIComponent(escape(atob(h.replace(/-/g, '+').replace(/_/g, '/'))))
-    return JSON.parse(json)
-  } catch {
-    return null
-  }
 }
 
 function fromStorage(): Partial<Saved> | null {
@@ -65,7 +55,11 @@ function clockHour(): number {
   return Math.round((d.getHours() + d.getMinutes() / 60) * 2) / 2 % 24
 }
 
-const hashState = fromHash()
+// a playlist link (#<settings>) or a song link (#s=<settings + plan>, decoded asynchronously)
+const link = await readHash(location.hash.slice(1))
+const hashState: Partial<Saved> | null = link.share
+/** the song a song link points at: cued in the deck, the radio continues after it */
+export const linkedSong: SongPlan | null = link.plan
 const initial = merge(hashState ?? fromStorage())
 
 export const state = reactive({
@@ -122,10 +116,16 @@ export function liveGen(): GenSettings {
   return g
 }
 
+const sharePayload = (seed: number) => ({ gen: state.gen, fx: state.fx, seed, vinylAuto: state.vinylAuto, scene: sceneActive() })
+const siteUrl = () => `${location.origin}${location.pathname}`
+
 export function shareLink(seed: number): string {
-  const json = JSON.stringify({ gen: state.gen, fx: state.fx, seed, vinylAuto: state.vinylAuto, scene: sceneActive() })
-  const b = btoa(unescape(encodeURIComponent(json))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-  return `${location.origin}${location.pathname}#${b}`
+  return `${siteUrl()}#${encodeShare(sharePayload(seed))}`
+}
+
+/** a link to one exact song (its full plan), plus the settings so the radio carries on from its playlist */
+export async function songLink(plan: SongPlan, seed = plan.playlistSeed ?? state.seed): Promise<string> {
+  return `${siteUrl()}#${await encodeSong({ ...sharePayload(seed), plan: toRaw(plan) })}`
 }
 
 export function resetDefaults() {
@@ -257,4 +257,59 @@ export function tasteSummary(): { up: StyleId[]; down: StyleId[] } {
     up: e.filter(([, v]) => v >= 0.9).sort((a, b) => b[1] - a[1]).map(([k]) => k),
     down: e.filter(([, v]) => v <= -0.9).sort((a, b) => a[1] - b[1]).map(([k]) => k),
   }
+}
+
+// ---- favorites: "my station", songs kept as their full plans ----
+
+const FAV_KEY = 'lofigen:favorites'
+const FAV_MAX = 500
+export interface Favorite {
+  /** when it was kept (ms) */
+  at: number
+  title: string
+  style: string
+  plan: SongPlan
+}
+const savedFavs: { list?: Favorite[]; station?: string } | null = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(FAV_KEY) || 'null')
+  } catch {
+    return null
+  }
+})()
+
+export const favs = reactive({
+  /** newest first */
+  list: (savedFavs?.list ?? []).filter((f) => validPlan(f?.plan)),
+  /** optional station name, shown in the header and the page title */
+  station: typeof savedFavs?.station === 'string' ? savedFavs.station : '',
+})
+watch(
+  favs,
+  () => {
+    try {
+      localStorage.setItem(FAV_KEY, JSON.stringify(favs))
+    } catch (e) {
+      console.warn('[lofigen] could not save favorites', e)
+    }
+  },
+  { deep: true },
+)
+
+export const isFav = (p: SongPlan) => favs.list.some((f) => f.plan.seed === p.seed && f.plan.title === p.title)
+
+/** keep a song (or forget it if it's kept already); returns whether it's kept now */
+export function toggleFav(p: SongPlan): boolean {
+  if (isFav(p)) {
+    removeFav(p)
+    return false
+  }
+  const plan = structuredClone(toRaw(p))
+  favs.list.unshift({ at: Date.now(), title: plan.title, style: plan.styleName, plan })
+  if (favs.list.length > FAV_MAX) favs.list.length = FAV_MAX
+  return true
+}
+
+export function removeFav(p: SongPlan) {
+  favs.list = favs.list.filter((f) => !(f.plan.seed === p.seed && f.plan.title === p.title))
 }
